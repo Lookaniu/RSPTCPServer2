@@ -937,7 +937,7 @@ static void *tcp_worker(void *arg) {
           index += bytessent;
         }
         if (bytessent == SOCKET_ERROR || do_exit) {
-          printf("[TCP] Worker socket bye, do_exit:%d\n", do_exit);
+          printf("[TCP] Worker socket bye, exit requested: %d\n", do_exit);
           sighandler(CTRL_CLOSE_EVENT);
           pthread_exit(NULL);
         }
@@ -1176,6 +1176,56 @@ static int set_agc_setpoint(int set_point) {
 
   return 0;
 }
+
+static int set_hdr_mode(unsigned int enable) {
+
+	//TODO: check fr < 2000000 Hz
+
+  sdrplay_api_ErrT result;
+  
+  switch (hardware_model) {
+  case RSP_MODEL_RSP2:
+    
+    break;
+
+  case RSP_MODEL_RSP1A:
+    
+    break;
+
+  case RSP_MODEL_RSPDUO:
+    
+    break;
+
+  case RSP_MODEL_RSPDX:
+    
+    break;
+
+  case RSP_MODEL_RSP1B:
+    
+    break;
+
+  case RSP_MODEL_RSPDXR2:
+	//TODO: Device state
+  	//deviceParams->devParams->rspDxParams.biasTEnable = enable;
+
+	result = sdrplay_api_Update(chosenDev->dev, chosenDev->tuner,
+                           sdrplay_api_Update_None,
+                           sdrplay_api_Update_RspDx_HdrEnable);
+
+    if (result != sdrplay_api_Success) {
+      printf("[RSP] HDR setup error code = (%d)\n", result);
+    }
+    break;
+
+  default:
+    if (verbose) {
+      printf("[RSP] HDR mode not supported\n");
+    }
+    break;
+  }
+
+  return 0;
+} 
 
 static int set_bias_t(unsigned int enable) {
   int r;
@@ -1883,32 +1933,32 @@ static void *command_worker(void *arg) {
       break;
     case 0x06:
       tmp = ntohl(cmd.param);
-      printf("[IN] Set IF stage: %d, gain: %d\n", tmp >> 16, (short)(tmp & 0xffff));
+      printf("[IN] Set IF stage: %d, gain: %d => ignored\n", tmp >> 16, (short)(tmp & 0xffff));
       break;
     case 0x07:
-      printf("[IN] Set test mode: %d\n", ntohl(cmd.param));
+      printf("[IN] Set test mode: %d => ignored\n", ntohl(cmd.param));
       break;
     case 0x08:
-      printf("[IN] Set AGC mode: %d\n", ntohl(cmd.param));
+      printf("[IN] Set AGC mode: %d => ignored\n", ntohl(cmd.param));
       break;
     case 0x09:
-      printf("set direct sampling %d\n", ntohl(cmd.param));
+      printf("[IN] Set direct sampling: %d => ignored\n", ntohl(cmd.param));
       break;
     case 0x0a:
       printf("[IN] Set offset tuning: %d\n", ntohl(cmd.param));
       break;
     case 0x0b:
-      printf("set rtl xtal %d\n", ntohl(cmd.param));
+      printf("[IN] Set rtl xtal: %d => ignored\n", ntohl(cmd.param));
       break;
     case 0x0c:
-      printf("set tuner xtal %d\n", ntohl(cmd.param));
+      printf("[IN] Set tuner xtal: %d => ignored\n", ntohl(cmd.param));
       break;
     case 0x0d:
-      printf("[IN] Set tuner gain by index %d\n", ntohl(cmd.param));
+      printf("[IN] Set tuner gain by index: %d\n", ntohl(cmd.param));
       set_gain_by_index(ntohl(cmd.param));
       break;
     case 0x0e:
-      printf("[IN] Set BIAS-T %d\n", ntohl(cmd.param));
+      printf("[IN] Set BIAS-T: %d\n", ntohl(cmd.param));
       set_bias_t((int)ntohl(cmd.param));
       break;
 	//==============================================================================================
@@ -1968,7 +2018,12 @@ static void *command_worker(void *arg) {
         set_refclock_output((unsigned int)ntohl(cmd.param));
       }
       break;
-
+	case RSP_TCP_COMMAND_SET_HDR:
+      if (extended_mode) {
+        printf("[IN] Set HDR mode: %d\n", ntohl(cmd.param));
+        set_hdr_mode((unsigned int)ntohl(cmd.param));
+      }
+      break;	  
     default:
       break;
     }
@@ -2435,7 +2490,7 @@ int main(int argc, char **argv) {
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_JOINABLE);
     r = pthread_create(&tcp_worker_thread, &attr, tcp_worker, NULL);
     if (r != 0) {
-      printf("F[SYS] ailed to create TCP worker thread\n");
+      printf("[SYS] Failed to create TCP worker thread\n");
       break;
     }
 

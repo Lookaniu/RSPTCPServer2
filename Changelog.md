@@ -11,3 +11,9 @@
 ```
 - Output refactoring and code formatting
 ```
+
+### 2026.12.05, Version 0.0.3
+```
+- Code refactoring
+- Draft version of HDR mode set
+```

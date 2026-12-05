@@ -51,6 +51,7 @@ This is a fork of the original rsp_tcp by F4FHH Nicolas as a base for a new appr
 ## HISTORY
  - Version 0.0.1: Initial build
  - Version 0.0.2: First code refactoring round
+ - Version 0.0.3: HDR mode set first draft
 
 ## CREDITS
  - [Open Source Mobile Communications (OSMOCOM)](https://github.com/osmocom/rtl-sdr.git) team for the original rtl_tcp code

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.5...4.5)
-project(rsptcpsrv2 VERSION 0.0.2)
+project(rsptcpsrv2 VERSION 0.0.3)
 
 find_package(Threads REQUIRED)
 
