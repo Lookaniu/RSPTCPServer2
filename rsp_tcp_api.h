@@ -64,11 +64,6 @@ typedef enum
 
 
 /* ******************************************************************************* */
-
-#ifdef _WIN32
-#define __attribute__(x)
-#pragma pack(push, 1)
-#endif
 typedef struct {
 	// "RSP0"
 	char magic[4];
@@ -96,8 +91,5 @@ typedef struct {
 	unsigned char ifgr_min;
 	unsigned char ifgr_max;
 } __attribute__((packed)) rsp_extended_capabilities_t;
-#ifdef _WIN32
-#pragma pack(pop)
-#endif
 
 #endif /* RSP_TCP_API_H */

@@ -27,7 +27,6 @@
 
 #include "rsp_tcp_api.h"
 
-#ifndef _WIN32
 #include <unistd.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
@@ -39,27 +38,16 @@
 #define CTRL_C_EVENT        0
 #define CTRL_BREAK_EVENT    1
 #define CTRL_CLOSE_EVENT    2
-#else
-#include <winsock2.h>
-#include "getopt/getopt.h"
-#endif
 
 #define HAVE_STRUCT_TIMESPEC
 #include <pthread.h>
 
 #include <sdrplay_api.h>
 
-#ifdef _WIN32
-#pragma comment(lib, "ws2_32.lib")
-
-typedef int socklen_t;
-
-#else
 #define closesocket close
 #define SOCKADDR struct sockaddr
 #define SOCKET int
 #define SOCKET_ERROR -1
-#endif
 
 static SOCKET s;
 
@@ -528,51 +516,11 @@ static int sample_shift = 2;
 
 // *************************************
 
-#ifdef _WIN32
-int gettimeofday(struct timeval *tv, void* ignored)
-{
-	FILETIME ft;
-	unsigned __int64 tmp = 0;
-	if (NULL != tv) {
-		GetSystemTimeAsFileTime(&ft);
-		tmp |= ft.dwHighDateTime;
-		tmp <<= 32;
-		tmp |= ft.dwLowDateTime;
-		tmp /= 10;
-#ifdef _MSC_VER
-		tmp -= 11644473600000000Ui64;
-#else
-		tmp -= 11644473600000000ULL;
-#endif
-		tv->tv_sec = (long)(tmp / 1000000UL);
-		tv->tv_usec = (long)(tmp % 1000000UL);
-	}
-	return 0;
-}
-
-BOOL WINAPI
-sighandler(int signum)
-{
-	if (CTRL_C_EVENT == signum) {
-		fprintf(stderr, "CTRL-C caught, exiting!\n");
-		do_exit = 1;
-		ctrlC_exit = 1;
-		return TRUE;
-	}
-	else if (CTRL_CLOSE_EVENT == signum) {
-		fprintf(stderr, "SIGQUIT caught, exiting!\n");
-		do_exit = 1;
-		return TRUE;
-	}
-	return FALSE;
-}
-#else
 static void sighandler(int signum)
 {
 	fprintf(stderr, "Signal (%d) caught, ask for exit!\n", signum);
 	do_exit = 1;
 }
-#endif
 
 void event_callback(sdrplay_api_EventT eventId, sdrplay_api_TunerSelectT tunerS, sdrplay_api_EventParamsT *params, void* cbContext)
 {
@@ -826,11 +774,7 @@ static void *tcp_worker(void *arg)
 					index += bytessent;
 				}
 				if (bytessent == SOCKET_ERROR || do_exit) {
-#ifdef _WIN32
-					printf("worker socket bye (%d), do_exit:%d\n", WSAGetLastError(), do_exit);
-#else
 					printf("worker socket bye, do_exit:%d\n", do_exit);
-#endif
 					sighandler(CTRL_CLOSE_EVENT);
 					pthread_exit(NULL);
 				}
@@ -1043,11 +987,7 @@ static int apply_gain_settings()
 			r = 0;
 			break;
 		}
-#ifdef _WIN32
-		Sleep(1);
-#else
 		usleep(1000);
-#endif
 		count++;
 	}
 
@@ -1492,11 +1432,7 @@ static int set_gain_by_index(unsigned int index)
 			r = 0;
 			break;
 		}
-#ifdef _WIN32
-		Sleep(1);
-#else
 		usleep(1000);
-#endif
 		count++;
 	}
 
@@ -1552,11 +1488,7 @@ static int set_tuner_gain_mode(unsigned int mode)
 				r = 0;
 				break;
 			}
-#ifdef _WIN32
-			Sleep(1);
-#else
 			usleep(1000);
-#endif
 			count++;
 		}
 
@@ -1585,11 +1517,7 @@ static int set_tuner_gain_mode(unsigned int mode)
 				r = 0;
 				break;
 			}
-#ifdef _WIN32
-			Sleep(1);
-#else
 			usleep(1000);
-#endif
 			count++;
 		}
 
@@ -1643,11 +1571,7 @@ static int set_freq(uint32_t f)
 			printf("Frequency updated in %d ms\n", count);
 			break;
 		}
-#ifdef _WIN32
-		Sleep(1);
-#else
 		usleep(1000);
-#endif
 		count++;
 	}
 
@@ -1764,11 +1688,7 @@ static int set_sample_rate(uint32_t sr)
 			printf("Sample rate changed after %d ms\n", count);
 			break;
 		}
-#ifdef _WIN32
-		Sleep(1);
-#else
 		usleep(1000);
-#endif
 		count++;
 	}
 
@@ -1788,17 +1708,10 @@ static int set_sample_rate(uint32_t sr)
 	return r;
 }
 
-#ifdef _WIN32
-#define __attribute__(x)
-#pragma pack(push, 1)
-#endif
 struct command {
 	unsigned char cmd;
 	unsigned int param;
 }__attribute__((packed));
-#ifdef _WIN32
-#pragma pack(pop)
-#endif
 
 static void *command_worker(void *arg)
 {
@@ -1822,11 +1735,7 @@ static void *command_worker(void *arg)
 				left -= received;
 			}
 			if (received == SOCKET_ERROR || do_exit) {
-#ifdef _WIN32
-				printf("comm recv bye (%d), do_exit:%d\n", WSAGetLastError(), do_exit);
-#else
 				printf("comm recv bye, do_exit:%d\n", do_exit);
-#endif
 				sighandler(CTRL_CLOSE_EVENT);
 				pthread_exit(NULL);
 			}
@@ -2038,11 +1947,8 @@ int init_rsp_device(unsigned int sr, unsigned int freq, int enable_bias_t, unsig
 			printf("Everything changed after init in %d ms\n", count);
 			break;
 		} */
-#ifdef _WIN32
-		Sleep(1);
-#else
 		usleep(1000);
-#endif
+
 		count++;
 	}
 
@@ -2087,6 +1993,7 @@ int init_rsp_device(unsigned int sr, unsigned int freq, int enable_bias_t, unsig
 	return 0;
 }
 
+//=================================================================================================
 void usage(void)
 {
 	printf(SERVER_NAME", an I/Q spectrum server for SDRPlay receivers, "
@@ -2115,6 +2022,7 @@ void usage(void)
 	exit(1);
 }
 
+//=================================================================================================
 int main(int argc, char **argv)
 {
 	int r, opt;
@@ -2142,12 +2050,7 @@ int main(int argc, char **argv)
 	int enable_refout = 0;
 	int bit_depth = 8;
 
-#ifdef _WIN32
-	WSADATA wsd;
-	int i = WSAStartup(MAKEWORD(2, 2), &wsd);
-#else
 	struct sigaction sigact, sigign;
-#endif
 
 	while ((opt = getopt(argc, argv, "a:p:f:b:s:n:d:P:TvADBFREh")) != -1) {
 		switch (opt) {
@@ -2234,7 +2137,7 @@ int main(int argc, char **argv)
 		exit(1);
 	}
 
-	// check API version
+	// Check API version
 	r = sdrplay_api_ApiVersion(&ver);
 	if (ver != SDRPLAY_API_VERSION) {
 		//  Error detected, include file does not match dll. Deal with error condition.
@@ -2243,12 +2146,12 @@ int main(int argc, char **argv)
 	}
 	printf("API library version %.2f found\n", ver);
 
-	// enable debug output
+	// Enable debug output
 	if (verbose) {
 		sdrplay_api_DebugEnable(NULL, 1);
 	}
 
-	// select RSP device
+	// Select RSP device
 	r = sdrplay_api_GetDevices(devices, &numDevs, MAX_DEVS);
 	if (r != sdrplay_api_Success) {
 		fprintf(stderr, "Failed to get device list (%d)\n", r);
@@ -2256,7 +2159,7 @@ int main(int argc, char **argv)
 	}
 
 	if (numDevs == 0) {
-		fprintf(stderr, "no RSP devices available.\n");
+		fprintf(stderr, "No RSP devices available.\n");
 		exit(1);
 	}
 
@@ -2277,19 +2180,19 @@ int main(int argc, char **argv)
 
 	sdrplay_api_UnlockDeviceApi();
 
-	// get RSP model
+	// Get RSP model
 	hardware_version = devices[device].hwVer;
 	hardware_model = hardware_ver_to_model(hardware_version);
 	hardware_caps = model_to_capabilities(hardware_model);
 
 	if (hardware_model == RSP_MODEL_UNKNOWN || hardware_caps == NULL) {
-		printf("unknown RSP model (hw ver %d)\n", hardware_version);
+		printf("Unknown RSP model (hw ver %d)\n", hardware_version);
 
-		// force compatibility mode when model is unknown
+		// Force compatibility mode when model is unknown
 		extended_mode = 0;
 	}
 	else {
-		printf("detected RSP model '%s' (hw ver %d)\n", model_to_string(hardware_model), hardware_version);
+		printf("Detected RSP model '%s' (hw ver %d)\n", model_to_string(hardware_model), hardware_version);
 	}
 
 	r = sdrplay_api_GetDeviceParams(chosenDev->dev, &deviceParams);
@@ -2302,10 +2205,10 @@ int main(int argc, char **argv)
 
 	chParams = (chosenDev->tuner == sdrplay_api_Tuner_B) ? deviceParams->rxChannelB : deviceParams->rxChannelA;
 
-	// enable DC offset and IQ imbalance correction
+	// Enable DC offset and IQ imbalance correction
 	chParams->ctrlParams.dcOffset.DCenable = 1;
 	chParams->ctrlParams.dcOffset.IQenable = 1;
-	// disable decimation and  set decimation factor to 1
+	// Disable decimation and  set decimation factor to 1
 	chParams->ctrlParams.decimation.decimationFactor = 1;
 
 	if (chosenDev->hwVer == SDRPLAY_RSPduo_ID)
@@ -2313,7 +2216,6 @@ int main(int argc, char **argv)
 		chosenDev->rspDuoMode = sdrplay_api_RspDuoMode_Single_Tuner;
 	}
 
-#ifndef _WIN32
 	sigact.sa_handler = sighandler;
 	sigemptyset(&sigact.sa_mask);
 	sigact.sa_flags = 0;
@@ -2322,9 +2224,6 @@ int main(int argc, char **argv)
 	sigaction(SIGTERM, &sigact, NULL);
 	sigaction(SIGQUIT, &sigact, NULL);
 	sigaction(SIGPIPE, &sigign, NULL);
-#else
-	SetConsoleCtrlHandler((PHANDLER_ROUTINE)sighandler, TRUE);
-#endif
 
 	pthread_mutex_init(&ll_mutex, NULL);
 	pthread_cond_init(&cond, NULL);
@@ -2340,13 +2239,8 @@ int main(int argc, char **argv)
 	setsockopt(listensocket, SOL_SOCKET, SO_LINGER, (char *)&ling, sizeof(ling));
 	bind(listensocket, (struct sockaddr *)&local, sizeof(local));
 
-#ifdef _WIN32
-	opt = 1;
-	ioctlsocket(listensocket, FIONBIO, &opt);
-#else
 	r = fcntl(listensocket, F_GETFL, 0);
 	r = fcntl(listensocket, F_SETFL, r | O_NONBLOCK);
-#endif
 
 	while (1) {
 		printf("listening...\n");
@@ -2367,13 +2261,17 @@ int main(int argc, char **argv)
 			tv.tv_usec = 0;
 			r = select(listensocket + 1, &readfds, NULL, NULL, &tv);
 			if (do_exit) {
-				goto out;
+				break;
 			}
 			else if (r) {
 				rlen = sizeof(remote);
 				s = accept(listensocket, (struct sockaddr *)&remote, &rlen);
 				break;
 			}
+		}
+
+		if (do_exit) {
+			break;
 		}
 
 		setsockopt(s, SOL_SOCKET, SO_LINGER, (char *)&ling, sizeof(ling));
@@ -2467,15 +2365,12 @@ int main(int argc, char **argv)
 		global_numq = 0;
 	}
 
-out:
 	sdrplay_api_ReleaseDevice(chosenDev);
 	sdrplay_api_Close();
 
 	closesocket(listensocket);
 	closesocket(s);
-#ifdef _WIN32
-	WSACleanup();
-#endif
+
 	printf("bye!\n");
 	return r >= 0 ? r : -r;
 }

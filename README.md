@@ -1,23 +1,12 @@
-# rsp_tcp
+# RSP TCP Server 2
 
-Note: This version is designed to work with the RSPduo and RSPdx (if you have any other RSP you can still use the build on our downloads page (https://www.sdrplay.com/downloads)
+This is a fork of the original rsp_tcp by F4FHH Nicolas as a base for a new apprach. 
 
-Note: This build needs the updated ExtIO control panel (https://www.sdrplay.com/software/SDRplay_ExtIO_TCP_1.2.zip)
 
-This is a fork of the original rsp_tcp by F4FHH Nicolas with extensions to support all current RSP devices. Use the extended mode to access the full bit rate of the RSP and all of the RSP specific controls. By default the server supports the RTL TCP protocol.
+(c)2026 Lookaniu (lukasz.arndt@gmail.com). Licensed under the GNU GPL V3
 
-January 2025: Support for RSP1B and RSPdxR2 was added, so SDRplay API 3.15 is required at a minimum.
+## New approach to implement a TCP server for SDRPlay devices
 
-(c)2018 F4FHH Nicolas (f4fhh@ducor.fr). Licensed under the GNU GPL V3
-
-## a rtl_tcp compatible IQ server for the RSP range of SDRPlay SDR
-
-rsp_tcp is a direct port of [rtl_tcp](https://github.com/osmocom/rtl-sdr) for the RSP range of [SDRPlay SDR](https://www.sdrplay.com/).
-
-As the rtl_tcp protocol is only 8 bits IQ, man will loose the major advantage of an RSP : its 14bits ADC, but :
-
-1. It will work with any rtl_tcp capable frontend (probably), see usage below
-2. As it's opensource, you could compile it on any Linux server
 
 ## OPTIONS
 ```
@@ -50,17 +39,17 @@ As the rtl_tcp protocol is only 8 bits IQ, man will loose the major advantage of
   sudo make install
 ```
 ## NOTES
- - a RSP API version >=3.07 must be installed on the linux server, see [sdrplay linux downloads](https://www.sdrplay.com/downloads/)
- - I try it with [SDR#](https://airspy.com/download/) frontend only. Other tests are welcome.
+ - a RSP API version >=3.15 must be installed on the linux server, see [sdrplay linux downloads](https://www.sdrplay.com/downloads/)
  - It should compile and run on Raspbian (raspberry pi) (not tested)
- - It should compile on windows as the initial code from rtl_tcp does
+ - Linux only
 
 ## TODO
  - Enhance the IF and RF gain management depending on bands
  - Enhance the re-quantization from 14/12/10 bits to 8 bits
+ - HDR mode
 
 ## HISTORY
- - Version 0.1.0: Initial build
+ - Version 0.0.1: Initial build
 
 ## CREDITS
  - [Open Source Mobile Communications (OSMOCOM)](https://github.com/osmocom/rtl-sdr.git) team for the original rtl_tcp code

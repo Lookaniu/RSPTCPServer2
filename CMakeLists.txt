@@ -1,7 +1,6 @@
-cmake_minimum_required(VERSION 3.1)
-project(rsp_tcp VERSION 0.1.0)
+cmake_minimum_required(VERSION 3.5...4.5)
+project(rsptcpsrv2 VERSION 0.0.1)
 
-#find_library(USB_LIBRARY NAMES usb usb-1.0)
 find_package(Threads REQUIRED)
 
 list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR})
@@ -12,7 +11,6 @@ if (NOT LIBSDRPLAY_FOUND)
 endif ()
 message(STATUS "LIBSDRPLAY_INCLUDE_DIRS - ${LIBSDRPLAY_INCLUDE_DIRS}")
 message(STATUS "LIBSDRPLAY_LIBRARIES - ${LIBSDRPLAY_LIBRARIES}")
-
 
 set(CMAKE_BUILD_TYPE Release)
 
@@ -26,19 +24,19 @@ add_definitions(-DSERVER_NAME="${PROJECT_NAME}")
 add_definitions(-DSERVER_VERSION="${PROJECT_VERSION}")
 include_directories(${LIBSDRPLAY_INCLUDE_DIRS})
 
-add_executable(rsp_tcp ${SOURCE_FILES} )
-target_link_libraries(rsp_tcp ${LIBSDRPLAY_LIBRARIES} Threads::Threads)
-install(TARGETS rsp_tcp DESTINATION bin)
+add_executable(rsptcpsrv2 ${SOURCE_FILES} )
+target_link_libraries(rsptcpsrv2 ${LIBSDRPLAY_LIBRARIES} Threads::Threads)
+install(TARGETS rsptcpsrv2 DESTINATION bin)
 
 set(CPACK_GENERATOR DEB)
-set(CPACK_PACKAGE_VENDOR "F4FHH Nicolas")
-set(CPACK_PACKAGE_CONTACT "F4FHH Nicolas (f4fhh@ducor.fr)")
-set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "a rtl_tcp compatible IQ server for the RSP range of SDRPlay SDR")
+set(CPACK_PACKAGE_VENDOR "Lookaniu")
+set(CPACK_PACKAGE_CONTACT "Lookaniu (lukasz.arndt@gmail.com)")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "TCP IQ server for SDRPlay devices")
 set(CPACK_PACKAGE_DESCRIPTION_FILE ${CMAKE_CURRENT_SOURCE_DIR}/README.md)
 set(CPACK_RESOURCE_FILE_LICENSE ${CMAKE_CURRENT_SOURCE_DIR}/LICENSE)
 set(CPACK_PACKAGE_VERSION ${PROJECT_VERSION})
 set(CPACK_PACKAGE_NAME ${PROJECT_NAME})
 set(CPACK_STRIP_FILES true)
-set(CPACK_PACKAGE_EXECUTABLES rsp_tcp)
+set(CPACK_PACKAGE_EXECUTABLES rsptcpsrv2)
 
 include(CPack)
