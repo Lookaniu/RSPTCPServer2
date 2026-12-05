@@ -26,6 +26,7 @@
 #include <time.h>
 
 #include "rsp_tcp_api.h"
+#include "logger.h"
 
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -43,6 +44,11 @@
 #include <pthread.h>
 
 #include <sdrplay_api.h>
+
+#define printf(...) rsp_tcp_logf(RSP_TCP_LOG_INFO, __VA_ARGS__)
+#define fprintf(stream, ...) \
+  rsp_tcp_logf((stream) == stderr ? RSP_TCP_LOG_ERROR : RSP_TCP_LOG_INFO, \
+               __VA_ARGS__)
 
 #define closesocket close
 #define SOCKADDR struct sockaddr
@@ -2429,7 +2435,7 @@ int init_rsp_device(unsigned int sr, unsigned int freq, int enable_bias_t,
 }
 
 //=================================================================================================
-void usage(void)
+static int usage(void)
 {
   printf(SERVER_NAME
          ", TCP I/Q data server for SDRPlay receivers, "
@@ -2446,6 +2452,7 @@ void usage(void)
          "\t-f frequency to tune to [Hz]\n"
          "\t-s samplerate in Hz (default: 2048000 Hz)\n"
          "\t-n max number of linked list buffers to keep (default: 500)\n"
+         "\t-l log file path (default: rsptcpsrv2.log)\n"
          "\t-v Verbose output (debug) enable (default: disabled)\n"
          "\t-E RSP extended mode enable (default: rtl_tcp compatible mode)\n"
          "\t-A AM notch enable (default: disabled)\n"
@@ -2454,11 +2461,11 @@ void usage(void)
          "\t-F RF notch enable (default: disabled)\n"
          "\t-b Sample bit-depth (8/16 default: 8)\n"
          "\t-h This help\n");
-  exit(1);
+  return 1;
 }
 
 //=================================================================================================
-int main(int argc, char **argv)
+int rsp_tcp_server_run(int argc, char **argv)
 {
   int r, opt;
   char *addr = "127.0.0.1";
@@ -2487,7 +2494,7 @@ int main(int argc, char **argv)
 
   struct sigaction sigact, sigign;
 
-  while ((opt = getopt(argc, argv, "a:p:f:b:s:n:d:P:TvADBFREh")) != -1)
+  while ((opt = getopt(argc, argv, "a:p:f:b:s:n:d:P:l:TvADBFREh")) != -1)
   {
     switch (opt)
     {
@@ -2515,6 +2522,8 @@ int main(int argc, char **argv)
     case 'n':
       llbuf_num = atoi(optarg);
       break;
+    case 'l':
+      break;
     case 'T':
       enable_biastee = 1;
       break;
@@ -2541,8 +2550,7 @@ int main(int argc, char **argv)
       break;
     case 'h':
     default:
-      usage();
-      break;
+      return usage();
     }
   }
 
@@ -2550,7 +2558,7 @@ int main(int argc, char **argv)
 
   if (bit_depth != 8 && bit_depth != 16)
   {
-    usage();
+    return usage();
   }
 
   sample_format = bit_depth == 16 ? RSP_TCP_SAMPLE_FORMAT_INT16
@@ -2558,14 +2566,14 @@ int main(int argc, char **argv)
 
   if (argc < optind)
   {
-    usage();
+    return usage();
   }
 
   r = sdrplay_api_Open();
   if (r != sdrplay_api_Success)
   {
     fprintf(stderr, "[RSP] Cannot connect to API service\n");
-    exit(1);
+    return 1;
   }
 
   r = sdrplay_api_LockDeviceApi();
@@ -2573,7 +2581,7 @@ int main(int argc, char **argv)
   {
     fprintf(stderr, "[RSP] Cannot lock the API\n");
     sdrplay_api_Close();
-    exit(1);
+    return 1;
   }
 
   // Check API version
@@ -2585,10 +2593,10 @@ int main(int argc, char **argv)
     fprintf(stderr, "[RSP] API library must be version %.2f\n", ver);
     sdrplay_api_UnlockDeviceApi();
     sdrplay_api_Close();
-    exit(1);
+    return 1;
   }
 
-  printf("[RSP] API library version %.2f found\n", ver);
+  printf("[RSP] API library version %.2f found", ver);
 
   // Enable debug output
   if (verbose)
@@ -2603,15 +2611,15 @@ int main(int argc, char **argv)
     fprintf(stderr, "[RSP] Failed to get device list (%d)\n", r);
     sdrplay_api_UnlockDeviceApi();
     sdrplay_api_Close();
-    exit(1);
+    return 1;
   }
 
   if (numDevs == 0)
   {
-    fprintf(stderr, "[SYS] No RSP devices available.\n");
+    fprintf(stderr, "[SYS] No RSP devices available.");
     sdrplay_api_UnlockDeviceApi();
     sdrplay_api_Close();
-    exit(1);
+    return 1;
   }
 
   chosenDev = &devices[device];
@@ -2627,7 +2635,7 @@ int main(int argc, char **argv)
     fprintf(stderr, "[RSP] Failed to set device index (%d)\n", r);
     sdrplay_api_UnlockDeviceApi();
     sdrplay_api_Close();
-    exit(1);
+    return 1;
   }
 
   sdrplay_api_UnlockDeviceApi();
@@ -2656,7 +2664,7 @@ int main(int argc, char **argv)
     fprintf(stderr, "[RSP] Cannot get device params (%d)\n", r);
     sdrplay_api_ReleaseDevice(chosenDev);
     sdrplay_api_Close();
-    exit(1);
+    return 1;
   }
 
   chParams = (chosenDev->tuner == sdrplay_api_Tuner_B)

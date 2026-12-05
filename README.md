@@ -22,6 +22,7 @@ Lookaniu.
 - Linux
 - CMake 3.12 or later
 - A C compiler and Make
+- spdlog C++ logging library
 - SDRplay API development files, version 3.15 or later
 - An SDRplay RSP receiver supported by the installed SDRplay API
 
@@ -68,6 +69,7 @@ mode:
 
 | Option | Description |
 |---|---|
+| `-l PATH` | Log file path (default: `rsptcpsrv2.log`); log files rotate at 5 MB, keeping 3 files |
 | `-a ADDRESS` | Listen address (default: `127.0.0.1`) |
 | `-p PORT` | TCP port (default: `1234`) |
 | `-d DEVICE` | Device number, starting at `1` (default: first detected device) |
@@ -124,6 +126,7 @@ This project is licensed under the
 
 The project builds on work and ideas from:
 
+- The Original [repository](https://github.com/SDRplay/RSPTCPServer) it was forked from .
 - The [Osmocom rtl-sdr project](https://github.com/osmocom/rtl-sdr), including
   the original `rtl_tcp` implementation.
 - [Thierry Leconte's airspy_tcp](https://github.com/TLeconte/airspy_tcp).
