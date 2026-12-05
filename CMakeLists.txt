@@ -14,7 +14,8 @@ message(STATUS "LIBSDRPLAY_LIBRARIES - ${LIBSDRPLAY_LIBRARIES}")
 
 set(CMAKE_BUILD_TYPE Release)
 
-set(SOURCE_FILES rsp_tcp.c)
+set(SOURCE_FILES src/rsp_tcp.c)
+#set(SOURCE_FILES rsp_tcp.c)
 
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 set(CMAKE_C_FLAGS "-Wall -O3 -march=native")
@@ -25,6 +26,7 @@ add_definitions(-DSERVER_NAME="${PROJECT_NAME}")
 add_definitions(-DSERVER_VERSION="${PROJECT_VERSION}")
 
 include_directories(${LIBSDRPLAY_INCLUDE_DIRS})
+include_directories(${CMAKE_CURRENT_SOURCE_DIR}/src)
 
 add_executable(rsptcpsrv2 ${SOURCE_FILES} )
 target_link_libraries(rsptcpsrv2 ${LIBSDRPLAY_LIBRARIES} Threads::Threads)
