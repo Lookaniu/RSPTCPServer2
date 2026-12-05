@@ -743,15 +743,15 @@ void rxa_callback(short *xi, short *xq, sdrplay_api_StreamCbParamsT *params,
                   void *cbContext) {
   if (params->fsChanged != 0) {
     fsc = params->fsChanged;
-    printf("params->fsChanged = %d\n", params->fsChanged);
+    printf("[CALLBACK] FS changed = %d\n", params->fsChanged);
   }
   if (params->rfChanged != 0) {
     rfc = params->rfChanged;
-    printf("params->rfChanged = %d\n", params->rfChanged);
+    printf("[CALLBACK] RF changed = %d\n", params->rfChanged);
   }
   if (params->grChanged != 0) {
     grc = params->grChanged;
-    printf("params->grChanged = %d\n", params->grChanged);
+    printf("[CALLBACK] GR changed = %d\n", params->grChanged);
   }
 
   if (!do_exit) {
@@ -1097,9 +1097,9 @@ static int apply_agc_settings() {
   chParams->ctrlParams.agc.decay_threshold_dB = 5;
 
   if (agc == sdrplay_api_AGC_CTRL_EN) {
-    printf("[RSP] AGC enabled");
+    printf("[RSP] AGC enabled\n");
   } else {
-    printf("[RSP] AGC disabled");
+    printf("[RSP] AGC disabled\n");
   }
 
   r = sdrplay_api_Update(chosenDev->dev, chosenDev->tuner,
@@ -1855,47 +1855,47 @@ static void *command_worker(void *arg) {
         left -= received;
       }
       if (received == SOCKET_ERROR || do_exit) {
-        printf("comm recv bye, do_exit:%d\n", do_exit);
+        printf("[SYS] Comm recv bye, exit status: %d\n", do_exit);
         sighandler(CTRL_CLOSE_EVENT);
         pthread_exit(NULL);
       }
     }
     switch (cmd.cmd) {
     case 0x01:
-      printf("set freq %d\n", ntohl(cmd.param));
+      printf("[IN] Set freq: %d\n", ntohl(cmd.param));
       set_freq(ntohl(cmd.param));
       break;
     case 0x02:
-      printf("set sample rate %d\n", ntohl(cmd.param));
+      printf("[IN] Set sample rate: %d\n", ntohl(cmd.param));
       set_sample_rate(ntohl(cmd.param));
       break;
     case 0x03:
-      printf("set gain mode %d\n", ntohl(cmd.param));
+      printf("[IN] Set gain mode: %d\n", ntohl(cmd.param));
       set_tuner_gain_mode(ntohl(cmd.param));
       break;
     case 0x04:
-      printf("set gain %d\n", ntohl(cmd.param));
+      printf("[IN] Set gain: %d\n", ntohl(cmd.param));
       set_gain(ntohl(cmd.param));
       break;
     case 0x05:
-      printf("set freq correction %d\n", ntohl(cmd.param));
+      printf("[IN] Set freq correction: %d\n", ntohl(cmd.param));
       set_freq_correction(ntohl(cmd.param));
       break;
     case 0x06:
       tmp = ntohl(cmd.param);
-      printf("set if stage %d gain %d\n", tmp >> 16, (short)(tmp & 0xffff));
+      printf("[IN] Set IF stage: %d, gain: %d\n", tmp >> 16, (short)(tmp & 0xffff));
       break;
     case 0x07:
-      printf("set test mode %d\n", ntohl(cmd.param));
+      printf("[IN] Set test mode: %d\n", ntohl(cmd.param));
       break;
     case 0x08:
-      printf("set agc mode %d\n", ntohl(cmd.param));
+      printf("[IN] Set AGC mode: %d\n", ntohl(cmd.param));
       break;
     case 0x09:
       printf("set direct sampling %d\n", ntohl(cmd.param));
       break;
     case 0x0a:
-      printf("set offset tuning %d\n", ntohl(cmd.param));
+      printf("[IN] Set offset tuning: %d\n", ntohl(cmd.param));
       break;
     case 0x0b:
       printf("set rtl xtal %d\n", ntohl(cmd.param));
@@ -1904,67 +1904,67 @@ static void *command_worker(void *arg) {
       printf("set tuner xtal %d\n", ntohl(cmd.param));
       break;
     case 0x0d:
-      printf("set tuner gain by index %d\n", ntohl(cmd.param));
+      printf("[IN] Set tuner gain by index %d\n", ntohl(cmd.param));
       set_gain_by_index(ntohl(cmd.param));
       break;
     case 0x0e:
-      printf("set bias tee %d\n", ntohl(cmd.param));
+      printf("[IN] Set BIAS-T %d\n", ntohl(cmd.param));
       set_bias_t((int)ntohl(cmd.param));
       break;
-
-      // Extended mode commands
+	//==============================================================================================
+    // Extended mode commands
     case RSP_TCP_COMMAND_SET_ANTENNA:
       if (extended_mode) {
-        printf("set antenna input %d\n", ntohl(cmd.param));
+        printf("[IN] Set antenna input: %d\n", ntohl(cmd.param));
         set_antenna_input((unsigned int)ntohl(cmd.param));
       }
       break;
 
     case RSP_TCP_COMMAND_SET_NOTCH:
       if (extended_mode) {
-        printf("set notch filter 0x%x\n", ntohl(cmd.param));
+        printf("[IN] Set notch filter: 0x%x\n", ntohl(cmd.param));
         set_notch_filters((unsigned int)ntohl(cmd.param));
       }
       break;
 
     case RSP_TCP_COMMAND_SET_LNASTATE:
       if (extended_mode) {
-        printf("set LNAState %d\n", ntohl(cmd.param));
+        printf("[IN] Set LNA State: %d\n", ntohl(cmd.param));
         set_lna((unsigned int)ntohl(cmd.param));
       }
       break;
 
     case RSP_TCP_COMMAND_SET_IF_GAIN_R:
       if (extended_mode) {
-        printf("set if gain reduction %d\n", ntohl(cmd.param));
+        printf("[IN] Set if gain reduction: %d\n", ntohl(cmd.param));
         set_if_gain_reduction((int)ntohl(cmd.param));
       }
       break;
 
     case RSP_TCP_COMMAND_SET_AGC:
       if (extended_mode) {
-        printf("set agc %d\n", ntohl(cmd.param));
+        printf("[IN] Set AGC %d\n", ntohl(cmd.param));
         set_agc((unsigned int)ntohl(cmd.param));
       }
       break;
 
     case RSP_TCP_COMMAND_SET_AGC_SETPOINT:
       if (extended_mode) {
-        printf("set agc set point %d\n", ntohl(cmd.param));
+        printf("[IN] Set AGC set point: %d\n", ntohl(cmd.param));
         set_agc_setpoint((int)ntohl(cmd.param));
       }
       break;
 
     case RSP_TCP_COMMAND_SET_BIAST:
       if (extended_mode) {
-        printf("set bias-t %d\n", ntohl(cmd.param));
+        printf("[IN] Set BIAS-T: %d\n", ntohl(cmd.param));
         set_bias_t((unsigned int)ntohl(cmd.param));
       }
       break;
 
     case RSP_TCP_COMMAND_SET_REFOUT:
       if (extended_mode) {
-        printf("set reference out %d\n", ntohl(cmd.param));
+        printf("[IN] Set reference out: %d\n", ntohl(cmd.param));
         set_refclock_output((unsigned int)ntohl(cmd.param));
       }
       break;
@@ -2077,12 +2077,12 @@ int init_rsp_device(unsigned int sr, unsigned int freq, int enable_bias_t,
   }
 
   if (count >= timeout) {
-    printf("Something failed to change after init - Fs:%d, Rf:%d, Gr:%d\n", fsc,
+    printf("[SYS] Something failed to change after init - Fs:%d, Rf:%d, Gr:%d\n", fsc,
            rfc, grc);
   }
 
   if (r != sdrplay_api_Success) {
-    fprintf(stderr, "Failed to start the RSP device, return (%d)\n", r);
+    fprintf(stderr, "[RSP] Failed to start the RSP device, return (%d)\n", r);
     return -1;
   }
 
@@ -2095,11 +2095,11 @@ int init_rsp_device(unsigned int sr, unsigned int freq, int enable_bias_t,
                            sdrplay_api_Update_Ext1_None);
 
     if (r != sdrplay_api_Success) {
-      printf("Set decimation error, return (%d)\n", r);
+      printf("[RSP} Set decimation error, return (%d)\n", r);
     }
   }
 
-  printf("Started RX\n");
+  printf("[SYS] Started RX\n");
 
   // set bias-T
   set_bias_t(enable_bias_t);
