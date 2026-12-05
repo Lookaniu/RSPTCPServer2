@@ -1,9 +1,13 @@
 # Changelog
 
-### 2026.12.05, Version 1.9.0
+### 2026.12.05, Version 0.0.1
 ```
 - CMake up to current standards
 - Removed all WIN32 dependentcies (Linux only approach)
 - Minor code refactoring
 ```
 
+### 2026.12.05, Version 0.0.2
+```
+- Output refactoring and code formatting
+```
