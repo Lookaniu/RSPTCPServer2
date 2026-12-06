@@ -345,16 +345,33 @@ public:
       return;
     }
 
-    const std::uint32_t previousGainBand =
-        rspdxr2::gainBand(mConfig.frequencyHz);
+    const bool gainBandChanged =
+        rspdxr2::gainBand(mConfig.frequencyHz) !=
+        rspdxr2::gainBand(frequencyHz);
+    RspGainSettings targetGain = mConfig.gain;
+    if (gainBandChanged)
+    {
+      targetGain =
+          gainSettingsForIndex(mConfig.gain.gainIndex, frequencyHz);
+      applyGainSettings(targetGain);
+    }
+
+    sdrplay_api_ReasonForUpdateT updateReasons =
+        sdrplay_api_Update_Tuner_Frf;
+    if (gainBandChanged)
+    {
+      updateReasons = static_cast<sdrplay_api_ReasonForUpdateT>(
+          updateReasons | sdrplay_api_Update_Ctrl_Agc |
+          sdrplay_api_Update_Tuner_Gr);
+    }
+
     mRfChanged = false;
     mChannelParams->tunerParams.rfFreq.rfHz = frequencyHz;
     loginfo("[RSP] Updating frequency to %u Hz",
             static_cast<unsigned int>(frequencyHz));
     checkUpdateResult("Update frequency",
-                      mApi.update(mDevice, mDevice->tuner,
-                                   sdrplay_api_Update_Tuner_Frf,
-                                   sdrplay_api_Update_Ext1_None));
+                      mApi.update(mDevice, mDevice->tuner, updateReasons,
+                                  sdrplay_api_Update_Ext1_None));
 
     const auto deadline =
         std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
@@ -368,9 +385,10 @@ public:
     }
 
     mConfig.frequencyHz = frequencyHz;
-    if (previousGainBand != rspdxr2::gainBand(frequencyHz))
+    if (gainBandChanged)
     {
-      setGainIndex(static_cast<std::uint32_t>(mConfig.gain.gainIndex));
+      mConfig.gain = targetGain;
+      mLnaState = targetGain.lnaState;
     }
   }
 
@@ -401,15 +419,7 @@ public:
   void setGain(const RspGainSettings &gain)
   {
     requireStarted();
-    mChannelParams->ctrlParams.agc.enable =
-        gain.agcEnabled ? sdrplay_api_AGC_CTRL_EN : sdrplay_api_AGC_DISABLE;
-    mChannelParams->ctrlParams.agc.setPoint_dBfs = gain.agcSetPointDbfs;
-    mChannelParams->ctrlParams.agc.attack_ms = 500;
-    mChannelParams->ctrlParams.agc.decay_ms = 500;
-    mChannelParams->ctrlParams.agc.decay_delay_ms = 200;
-    mChannelParams->ctrlParams.agc.decay_threshold_dB = 5;
-    mChannelParams->tunerParams.gain.gRdB = gain.ifGainReductionDb;
-    mChannelParams->tunerParams.gain.LNAstate = gain.lnaState;
+    applyGainSettings(gain);
     checkUpdateResult(
         "Update gain",
         mApi.update(mDevice, mDevice->tuner,
@@ -419,6 +429,19 @@ public:
                      sdrplay_api_Update_Ext1_None));
     mConfig.gain = gain;
     mLnaState = gain.lnaState;
+  }
+
+  void applyGainSettings(const RspGainSettings &gain)
+  {
+    mChannelParams->ctrlParams.agc.enable =
+        gain.agcEnabled ? sdrplay_api_AGC_CTRL_EN : sdrplay_api_AGC_DISABLE;
+    mChannelParams->ctrlParams.agc.setPoint_dBfs = gain.agcSetPointDbfs;
+    mChannelParams->ctrlParams.agc.attack_ms = 500;
+    mChannelParams->ctrlParams.agc.decay_ms = 500;
+    mChannelParams->ctrlParams.agc.decay_delay_ms = 200;
+    mChannelParams->ctrlParams.agc.decay_threshold_dB = 5;
+    mChannelParams->tunerParams.gain.gRdB = gain.ifGainReductionDb;
+    mChannelParams->tunerParams.gain.LNAstate = gain.lnaState;
   }
 
   RspGainSettings setGainIndex(std::uint32_t index)
@@ -435,13 +458,19 @@ public:
 
   RspGainSettings gainSettingsForIndex(int index) const
   {
+    return gainSettingsForIndex(index, mConfig.frequencyHz);
+  }
+
+  RspGainSettings gainSettingsForIndex(int index,
+                                       std::uint32_t frequencyHz) const
+  {
     if (index < 0 || index >= 29)
     {
       throw std::invalid_argument("Invalid RSPdx-R2 gain index");
     }
     const std::uint8_t *ifGainReductions = nullptr;
     const std::uint8_t *lnaStates = nullptr;
-    if (mConfig.frequencyHz < 60000000)
+    if (frequencyHz < 60000000)
     {
       ifGainReductions = mConfig.antenna == RspAntennaPort::HiZ
                              ? rspdxr2::hiz_gains_ifgains
@@ -450,22 +479,22 @@ public:
                       ? rspdxr2::hiz_gains_lnastates
                       : rspdxr2::am_gains_lnastates;
     }
-    else if (mConfig.frequencyHz < 120000000)
+    else if (frequencyHz < 120000000)
     {
       ifGainReductions = rspdxr2::vhf_gains_ifgains;
       lnaStates = rspdxr2::vhf_gains_lnastates;
     }
-    else if (mConfig.frequencyHz < 250000000)
+    else if (frequencyHz < 250000000)
     {
       ifGainReductions = rspdxr2::band3_gains_ifgains;
       lnaStates = rspdxr2::band3_gains_lnastates;
     }
-    else if (mConfig.frequencyHz < 420000000)
+    else if (frequencyHz < 420000000)
     {
       ifGainReductions = rspdxr2::bandx_gains_ifgains;
       lnaStates = rspdxr2::bandx_gains_lnastates;
     }
-    else if (mConfig.frequencyHz < 1000000000)
+    else if (frequencyHz < 1000000000)
     {
       ifGainReductions = rspdxr2::band45_gains_ifgains;
       lnaStates = rspdxr2::band45_gains_lnastates;
