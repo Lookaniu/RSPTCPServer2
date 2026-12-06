@@ -1521,7 +1521,7 @@ static int set_antenna_input(unsigned int antenna)
               chosenDev->dev, &chosenDev->tuner, sdrplay_api_RspDuo_AMPORT_2);
           if (r != sdrplay_api_Success)
           {
-            printf("[RSP] Set tuner error (%d)\n", r);
+            printf("[RSP] Set tuner error (%d)", r);
           }
           chParams = deviceParams->rxChannelB;
         }
@@ -1553,7 +1553,7 @@ static int set_antenna_input(unsigned int antenna)
                 chosenDev->dev, &chosenDev->tuner, sdrplay_api_RspDuo_AMPORT_1);
             if (r != sdrplay_api_Success)
             {
-              printf("[RSP] Set tuner error (%d)\n", r);
+              printf("[RSP] Set tuner error (%d)", r);
             }
             chParams = deviceParams->rxChannelA;
           }
@@ -1612,14 +1612,14 @@ static int set_antenna_input(unsigned int antenna)
     r = sdrplay_api_Update(chosenDev->dev, chosenDev->tuner, reason1, reason2);
     if (r != sdrplay_api_Success)
     {
-      printf("[RSP] Set tuner error (%d)\n", r);
+      printf("[RSP] Set tuner error (%d)", r);
     }
   }
   else
   {
     if (verbose)
     {
-      printf("[RSP] Antenna input not supported\n");
+      printf("[RSP] Antenna input not supported");
     }
   }
 
@@ -1727,7 +1727,7 @@ static int set_notch_filters(unsigned int notch)
                            sdrplay_api_Update_Ext1_None);
     if (r != sdrplay_api_Success)
     {
-      printf("set broadcast notch error (%d)\n", r);
+      printf("set broadcast notch error (%d)", r);
     }
     break;
 
@@ -1738,7 +1738,7 @@ static int set_notch_filters(unsigned int notch)
                            sdrplay_api_Update_RspDx_RfDabNotchControl);
     if (r != sdrplay_api_Success)
     {
-      printf("set dab notch error (%d)\n", r);
+      printf("set dab notch error (%d)", r);
     }
     deviceParams->devParams->rspDxParams.rfNotchEnable = bc_notch;
     r = sdrplay_api_Update(chosenDev->dev, chosenDev->tuner,
@@ -1746,14 +1746,14 @@ static int set_notch_filters(unsigned int notch)
                            sdrplay_api_Update_RspDx_RfNotchControl);
     if (r != sdrplay_api_Success)
     {
-      printf("set broadcast notch error (%d)\n", r);
+      printf("set broadcast notch error (%d)", r);
     }
     break;
 
   default:
     if (verbose)
     {
-      printf("[RSP] Notch filter not supported\n");
+      printf("[RSP] Notch filter not supported");
     }
     break;
   }
@@ -1854,7 +1854,7 @@ static int set_tuner_gain_mode(unsigned int mode)
     {
       if (grc != 0)
       {
-        printf("[RSP] GR updated in %d ms\n", count);
+        printf("[RSP] GR updated in %d ms", count);
         r = 0;
         break;
       }
@@ -1864,7 +1864,7 @@ static int set_tuner_gain_mode(unsigned int mode)
 
     if (count >= timeout)
     {
-      printf("[RSP] GR failed to update in %.1f seconds\n", (timeout / 1000.0));
+      printf("[RSP] GR failed to update in %.1f seconds", (timeout / 1000.0));
       r = 1;
     }
 
@@ -1887,7 +1887,7 @@ static int set_tuner_gain_mode(unsigned int mode)
     {
       if (grc != 0)
       {
-        printf("[RSP] GR updated in %d ms\n", count);
+        printf("[RSP] GR updated in %d ms", count);
         r = 0;
         break;
       }
@@ -1897,7 +1897,7 @@ static int set_tuner_gain_mode(unsigned int mode)
 
     if (count >= timeout)
     {
-      printf("[RSP] GR failed to update in %.1f seconds\n", (timeout / 1000.0));
+      printf("[RSP] GR failed to update in %.1f seconds", (timeout / 1000.0));
       r = 1;
     }
 
@@ -1917,7 +1917,7 @@ static int set_freq_correction(int32_t corr)
                          sdrplay_api_Update_Ext1_None);
   if (r != sdrplay_api_Success)
   {
-    printf("[RSP]  Set freq correction error (%d)\n", r);
+    printf("[RSP]  Set freq correction error (%d)", r);
   }
 
   return r;
@@ -1947,7 +1947,7 @@ static int set_freq(uint32_t f)
     if (rfc != 0)
     {
       r = 0;
-      printf("[RSP] Frequency updated in %d ms\n", count);
+      printf("[RSP] Frequency updated in %d ms", count);
       break;
     }
     usleep(1000);
@@ -1957,7 +1957,7 @@ static int set_freq(uint32_t f)
   if (count >= timeout)
   {
     r = 1;
-    printf("[RSP] Frequency failed to update in %.1f seconds\n",
+    printf("[RSP] Frequency failed to update in %.1f seconds",
            (timeout / 1000.0));
   }
 
@@ -1980,7 +1980,7 @@ static int set_sample_rate(uint32_t sr)
 
   if (sr < (2000000 / MAX_DECIMATION_FACTOR) || sr > 10000000)
   {
-    printf("[RSP] Sample rate %u is not supported\n", sr);
+    printf("[RSP] Sample rate %u is not supported", sr);
     return -1;
   }
 
@@ -2054,7 +2054,7 @@ static int set_sample_rate(uint32_t sr)
   chParams->tunerParams.bwType = bwType;
   deviceParams->devParams->fsFreq.fsHz = f;
 
-  printf("[RSP] Device SR %.2f, decim %d, output SR %u, IF Filter BW %d kHz\n",
+  printf("[RSP] Device SR %.2f, decim %d, output SR %u, IF Filter BW %d kHz",
          f, decimation, sr, bwType);
 
   fsc = 0;
@@ -2069,7 +2069,7 @@ static int set_sample_rate(uint32_t sr)
   {
     if (fsc != 0)
     {
-      printf("[RSP] Sample rate changed after %d ms\n", count);
+      printf("[RSP] Sample rate changed after %d ms", count);
       break;
     }
     usleep(1000);
@@ -2078,7 +2078,7 @@ static int set_sample_rate(uint32_t sr)
 
   if (count >= timeout)
   {
-    printf("[RSP] Sample rate not changed after %.1f seconds\n",
+    printf("[RSP] Sample rate not changed after %.1f seconds",
            (timeout / 1000.0));
   }
 
@@ -2088,7 +2088,7 @@ static int set_sample_rate(uint32_t sr)
 
   if (r != sdrplay_api_Success)
   {
-    printf("[RSP] Set bw error (%d)\n", r);
+    printf("[RSP] Set bw error (%d)", r);
   }
 
   apply_agc_settings();
@@ -2128,7 +2128,7 @@ static void *command_worker(void *arg)
       }
       if (received == SOCKET_ERROR || do_exit)
       {
-        printf("[SYS] Comm recv bye, exit status: %d\n", do_exit);
+        printf("[SYS] Comm recv bye, exit status: %d", do_exit);
         sighandler(CTRL_CLOSE_EVENT);
         pthread_exit(NULL);
       }
@@ -2136,53 +2136,53 @@ static void *command_worker(void *arg)
     switch (cmd.cmd)
     {
     case 0x01:
-      printf("[IN] Set freq: %d\n", ntohl(cmd.param));
+      printf("[IN] Set freq: %d", ntohl(cmd.param));
       set_freq(ntohl(cmd.param));
       break;
     case 0x02:
-      printf("[IN] Set sample rate: %d\n", ntohl(cmd.param));
+      printf("[IN] Set sample rate: %d", ntohl(cmd.param));
       set_sample_rate(ntohl(cmd.param));
       break;
     case 0x03:
-      printf("[IN] Set gain mode: %d\n", ntohl(cmd.param));
+      printf("[IN] Set gain mode: %d", ntohl(cmd.param));
       set_tuner_gain_mode(ntohl(cmd.param));
       break;
     case 0x04:
-      printf("[IN] Set gain: %d\n", ntohl(cmd.param));
+      printf("[IN] Set gain: %d", ntohl(cmd.param));
       set_gain(ntohl(cmd.param));
       break;
     case 0x05:
-      printf("[IN] Set freq correction: %d\n", ntohl(cmd.param));
+      printf("[IN] Set freq correction: %d", ntohl(cmd.param));
       set_freq_correction(ntohl(cmd.param));
       break;
     case 0x06:
       tmp = ntohl(cmd.param);
-      printf("[IN] Set IF stage: %d, gain: %d => ignored\n", tmp >> 16, (short)(tmp & 0xffff));
+      printf("[IN] Set IF stage: %d, gain: %d => ignored", tmp >> 16, (short)(tmp & 0xffff));
       break;
     case 0x07:
-      printf("[IN] Set test mode: %d => ignored\n", ntohl(cmd.param));
+      printf("[IN] Set test mode: %d => ignored", ntohl(cmd.param));
       break;
     case 0x08:
-      printf("[IN] Set AGC mode: %d => ignored\n", ntohl(cmd.param));
+      printf("[IN] Set AGC mode: %d => ignored", ntohl(cmd.param));
       break;
     case 0x09:
-      printf("[IN] Set direct sampling: %d => ignored\n", ntohl(cmd.param));
+      printf("[IN] Set direct sampling: %d => ignored", ntohl(cmd.param));
       break;
     case 0x0a:
-      printf("[IN] Set offset tuning: %d\n", ntohl(cmd.param));
+      printf("[IN] Set offset tuning: %d", ntohl(cmd.param));
       break;
     case 0x0b:
-      printf("[IN] Set rtl xtal: %d => ignored\n", ntohl(cmd.param));
+      printf("[IN] Set rtl xtal: %d => ignored", ntohl(cmd.param));
       break;
     case 0x0c:
-      printf("[IN] Set tuner xtal: %d => ignored\n", ntohl(cmd.param));
+      printf("[IN] Set tuner xtal: %d => ignored", ntohl(cmd.param));
       break;
     case 0x0d:
-      printf("[IN] Set tuner gain by index: %d\n", ntohl(cmd.param));
+      printf("[IN] Set tuner gain by index: %d", ntohl(cmd.param));
       set_gain_by_index(ntohl(cmd.param));
       break;
     case 0x0e:
-      printf("[IN] Set BIAS-T: %d\n", ntohl(cmd.param));
+      printf("[IN] Set BIAS-T: %d", ntohl(cmd.param));
       set_bias_t((int)ntohl(cmd.param));
       break;
       //==============================================================================================
@@ -2190,7 +2190,7 @@ static void *command_worker(void *arg)
     case RSP_TCP_COMMAND_SET_ANTENNA:
       if (extended_mode)
       {
-        printf("[IN] Set antenna input: %d\n", ntohl(cmd.param));
+        printf("[IN] Set antenna input: %d", ntohl(cmd.param));
         set_antenna_input((unsigned int)ntohl(cmd.param));
       }
       break;
@@ -2198,7 +2198,7 @@ static void *command_worker(void *arg)
     case RSP_TCP_COMMAND_SET_NOTCH:
       if (extended_mode)
       {
-        printf("[IN] Set notch filter: 0x%x\n", ntohl(cmd.param));
+        printf("[IN] Set notch filter: 0x%x", ntohl(cmd.param));
         set_notch_filters((unsigned int)ntohl(cmd.param));
       }
       break;
@@ -2206,7 +2206,7 @@ static void *command_worker(void *arg)
     case RSP_TCP_COMMAND_SET_LNASTATE:
       if (extended_mode)
       {
-        printf("[IN] Set LNA State: %d\n", ntohl(cmd.param));
+        printf("[IN] Set LNA State: %d", ntohl(cmd.param));
         set_lna((unsigned int)ntohl(cmd.param));
       }
       break;
@@ -2214,7 +2214,7 @@ static void *command_worker(void *arg)
     case RSP_TCP_COMMAND_SET_IF_GAIN_R:
       if (extended_mode)
       {
-        printf("[IN] Set if gain reduction: %d\n", ntohl(cmd.param));
+        printf("[IN] Set if gain reduction: %d", ntohl(cmd.param));
         set_if_gain_reduction((int)ntohl(cmd.param));
       }
       break;
@@ -2390,13 +2390,13 @@ int init_rsp_device(unsigned int sr, unsigned int freq, int enable_bias_t,
 
   if (count >= timeout)
   {
-    printf("[SYS] Something failed to change after init - Fs:%d, Rf:%d, Gr:%d\n", fsc,
+    printf("[SYS] Something failed to change after init - Fs:%d, Rf:%d, Gr:%d", fsc,
            rfc, grc);
   }
 
   if (r != sdrplay_api_Success)
   {
-    fprintf(stderr, "[RSP] Failed to start the RSP device, return (%d)\n", r);
+    fprintf(stderr, "[RSP] Failed to start the RSP device, return (%d)", r);
     return -1;
   }
 
@@ -2437,30 +2437,30 @@ int init_rsp_device(unsigned int sr, unsigned int freq, int enable_bias_t,
 //=================================================================================================
 static int usage(void)
 {
-  printf(SERVER_NAME
-         ", TCP I/Q data server for SDRPlay receivers, "
-         "version " SERVER_VERSION "\n\n"
-         "Usage:\n"
-         "\t" SERVER_NAME " [OPTIONS]\n\n"
-         "Options:\n"
-         "\t-a listen address\n"
-         "\t-p listen port (default: 1234)\n"
-         "\t-d RSP device to use (default: 1, first found)\n"
-         "\t-P Antenna Port select* (0/1/2, default: 0, Port A)\n"
-         "\t-T Bias-T enable* (default: disabled)\n"
-         "\t-R Refclk output enable* (default: disabled)\n"
-         "\t-f frequency to tune to [Hz]\n"
-         "\t-s samplerate in Hz (default: 2048000 Hz)\n"
-         "\t-n max number of linked list buffers to keep (default: 500)\n"
-         "\t-l log file path (default: rsptcpsrv2.log)\n"
-         "\t-v Verbose output (debug) enable (default: disabled)\n"
-         "\t-E RSP extended mode enable (default: rtl_tcp compatible mode)\n"
-         "\t-A AM notch enable (default: disabled)\n"
-         "\t-B Broadcast notch enable (default: disabled)\n"
-         "\t-D DAB notch enable (default: disabled)\n"
-         "\t-F RF notch enable (default: disabled)\n"
-         "\t-b Sample bit-depth (8/16 default: 8)\n"
-         "\t-h This help\n");
+  // printf(SERVER_NAME
+  //        ", TCP I/Q data server for SDRPlay receivers, "
+  //        "version " SERVER_VERSION "\n\n"
+  //        "Usage:\n"
+  //        "\t" SERVER_NAME " [OPTIONS]\n\n"
+  //        "Options:\n"
+  //        "\t-a listen address\n"
+  //        "\t-p listen port (default: 1234)\n"
+  //        "\t-d RSP device to use (default: 1, first found)\n"
+  //        "\t-P Antenna Port select* (0/1/2, default: 0, Port A)\n"
+  //        "\t-T Bias-T enable* (default: disabled)\n"
+  //        "\t-R Refclk output enable* (default: disabled)\n"
+  //        "\t-f frequency to tune to [Hz]\n"
+  //        "\t-s samplerate in Hz (default: 2048000 Hz)\n"
+  //        "\t-n max number of linked list buffers to keep (default: 500)\n"
+  //        "\t-l log file path (default: rsptcpsrv2.log)\n"
+  //        "\t-v Verbose output (debug) enable (default: disabled)\n"
+  //        "\t-E RSP extended mode enable (default: rtl_tcp compatible mode)\n"
+  //        "\t-A AM notch enable (default: disabled)\n"
+  //        "\t-B Broadcast notch enable (default: disabled)\n"
+  //        "\t-D DAB notch enable (default: disabled)\n"
+  //        "\t-F RF notch enable (default: disabled)\n"
+  //        "\t-b Sample bit-depth (8/16 default: 8)\n"
+  //        "\t-h This help\n");
   return 1;
 }
 
@@ -2470,6 +2470,7 @@ int rsp_tcp_server_run(int argc, char **argv)
   int r, opt;
   char *addr = "127.0.0.1";
   int port = 1234;
+  
   uint32_t frequency = DEFAULT_FREQUENCY, samp_rate = DEFAULT_SAMPLERATE;
   struct sockaddr_in local, remote;
   struct llist *curelem, *prev;
@@ -2554,7 +2555,7 @@ int rsp_tcp_server_run(int argc, char **argv)
     }
   }
 
-  printf(SERVER_NAME " version %s\n\n", SERVER_VERSION);
+  //printf(SERVER_NAME " version %s\n\n", SERVER_VERSION);
 
   if (bit_depth != 8 && bit_depth != 16)
   {
@@ -2572,14 +2573,14 @@ int rsp_tcp_server_run(int argc, char **argv)
   r = sdrplay_api_Open();
   if (r != sdrplay_api_Success)
   {
-    fprintf(stderr, "[RSP] Cannot connect to API service\n");
+    fprintf(stderr, "[RSP] Cannot connect to API service");
     return 1;
   }
 
   r = sdrplay_api_LockDeviceApi();
   if (r != sdrplay_api_Success)
   {
-    fprintf(stderr, "[RSP] Cannot lock the API\n");
+    fprintf(stderr, "[RSP] Cannot lock the API");
     sdrplay_api_Close();
     return 1;
   }
@@ -2590,7 +2591,7 @@ int rsp_tcp_server_run(int argc, char **argv)
   {
     //  Error detected, include file does not match dll. Deal with error
     //  condition.
-    fprintf(stderr, "[RSP] API library must be version %.2f\n", ver);
+    fprintf(stderr, "[RSP] API library must be version %.2f", ver);
     sdrplay_api_UnlockDeviceApi();
     sdrplay_api_Close();
     return 1;
@@ -2608,7 +2609,7 @@ int rsp_tcp_server_run(int argc, char **argv)
   r = sdrplay_api_GetDevices(devices, &numDevs, MAX_DEVS);
   if (r != sdrplay_api_Success)
   {
-    fprintf(stderr, "[RSP] Failed to get device list (%d)\n", r);
+    fprintf(stderr, "[RSP] Failed to get device list (%d)", r);
     sdrplay_api_UnlockDeviceApi();
     sdrplay_api_Close();
     return 1;
@@ -2632,7 +2633,7 @@ int rsp_tcp_server_run(int argc, char **argv)
   r = sdrplay_api_SelectDevice(chosenDev);
   if (r != sdrplay_api_Success)
   {
-    fprintf(stderr, "[RSP] Failed to set device index (%d)\n", r);
+    fprintf(stderr, "[RSP] Failed to set device index (%d)", r);
     sdrplay_api_UnlockDeviceApi();
     sdrplay_api_Close();
     return 1;
@@ -2647,21 +2648,21 @@ int rsp_tcp_server_run(int argc, char **argv)
 
   if (hardware_model == RSP_MODEL_UNKNOWN || hardware_caps == NULL)
   {
-    printf("[RSP] Unknown model (hw ver %d)\n", hardware_version);
+    printf("[RSP] Unknown model (hw ver %d)", hardware_version);
 
     // Force compatibility mode when model is unknown
     extended_mode = 0;
   }
   else
   {
-    printf("[RSP] Detected model '%s' (hw ver %d)\n",
+    printf("[RSP] Detected model '%s' (hw ver %d)",
            model_to_string(hardware_model), hardware_version);
   }
 
   r = sdrplay_api_GetDeviceParams(chosenDev->dev, &deviceParams);
   if (r != sdrplay_api_Success)
   {
-    fprintf(stderr, "[RSP] Cannot get device params (%d)\n", r);
+    fprintf(stderr, "[RSP] Cannot get device params (%d)", r);
     sdrplay_api_ReleaseDevice(chosenDev);
     sdrplay_api_Close();
     return 1;
@@ -2674,7 +2675,7 @@ int rsp_tcp_server_run(int argc, char **argv)
   // Enable DC offset and IQ imbalance correction
   chParams->ctrlParams.dcOffset.DCenable = 1;
   chParams->ctrlParams.dcOffset.IQenable = 1;
-  // Disable decimation and  set decimation factor to 1
+  // Disable decimation and set decimation factor to 1
   chParams->ctrlParams.decimation.decimationFactor = 1;
 
   if (chosenDev->hwVer == SDRPLAY_RSPduo_ID)
@@ -2710,7 +2711,7 @@ int rsp_tcp_server_run(int argc, char **argv)
 
   while (1)
   {
-    printf("[SYS] Waiting for clients...\n");
+    printf("[SYS] Waiting for clients...");
     listen(listensocket, 1);
 
     while (1)
@@ -2739,7 +2740,7 @@ int rsp_tcp_server_run(int argc, char **argv)
 
     setsockopt(s, SOL_SOCKET, SO_LINGER, (char *)&ling, sizeof(ling));
 
-    printf("[SYS] Client accepted!\n");
+    printf("[SYS] Client accepted!");
 
     memset(&dongle_info, 0, sizeof(dongle_info));
     memcpy(&dongle_info.magic, "RTL0", 4);
@@ -2750,14 +2751,14 @@ int rsp_tcp_server_run(int argc, char **argv)
     r = send(s, (const char *)&dongle_info, sizeof(dongle_info), 0);
     if (sizeof(dongle_info) != r)
     {
-      printf("[SYS] Failed to send dongle information\n");
+      logerr("[SYS] Failed to send dongle information");
     }
 
     if (extended_mode)
     {
       rsp_extended_capabilities_t rsp_cap;
 
-      printf("[SYS] Sending RSP extended capabilities structure\n");
+      loginfo("[SYS] Sending RSP extended capabilities structure");
 
       memset(&rsp_cap, 0, sizeof(rsp_extended_capabilities_t));
       memcpy(&rsp_cap.magic, RSP_CAPABILITIES_MAGIC, 4);
@@ -2778,7 +2779,7 @@ int rsp_tcp_server_run(int argc, char **argv)
       r = send(s, (const char *)&rsp_cap, sizeof(rsp_cap), 0);
       if (sizeof(rsp_cap) != r)
       {
-        printf("[SYS] Failed to send RSP capabilities information\n");
+        logerr("[SYS] Failed to send RSP capabilities information");
       }
     }
 
@@ -2789,7 +2790,7 @@ int rsp_tcp_server_run(int argc, char **argv)
     r = pthread_create(&tcp_worker_thread, &attr, tcp_worker, NULL);
     if (r != 0)
     {
-      printf("[SYS] Failed to create TCP worker thread\n");
+      printf("[SYS] Failed to create TCP worker thread");
       break;
     }
 
@@ -2798,7 +2799,7 @@ int rsp_tcp_server_run(int argc, char **argv)
                         enable_refout, antenna);
     if (r != 0)
     {
-      printf("[SYS] Failed to initialise RSP device\n");
+      logerr("[SYS] Failed to initialise RSP device");
       break;
     }
 
@@ -2806,7 +2807,7 @@ int rsp_tcp_server_run(int argc, char **argv)
     r = pthread_create(&command_thread, &attr, command_worker, NULL);
     if (r != 0)
     {
-      printf("[SYS] Failed to create command thread\n");
+      logerr("[SYS] Failed to create command thread");
       break;
     }
     pthread_attr_destroy(&attr);
@@ -2819,7 +2820,7 @@ int rsp_tcp_server_run(int argc, char **argv)
 
     // stop the receiver
     sdrplay_api_Uninit(chosenDev->dev);
-    printf("[SYS] All threads stopped.\n");
+    loginfo("[SYS] All threads stopped.\n");
 
     curelem = ll_buffers;
     ll_buffers = 0;
@@ -2844,6 +2845,5 @@ int rsp_tcp_server_run(int argc, char **argv)
   closesocket(listensocket);
   closesocket(s);
 
-  printf("bye!\n");
   return r >= 0 ? r : -r;
 }

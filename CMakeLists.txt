@@ -15,22 +15,35 @@ message(STATUS "LIBSDRPLAY_LIBRARIES - ${LIBSDRPLAY_LIBRARIES}")
 
 set(CMAKE_BUILD_TYPE Release)
 
-set(SOURCE_FILES src/rsptcpsrv2.cpp src/application.cpp src/logger.cpp src/rsp_tcp.c)
+set(SOURCE_FILES src/rsptcpsrv2.cpp src/application.cpp src/client_session.cpp src/command_handler.cpp src/dummy_receiver.cpp src/iq_sample_queue.cpp src/network_server.cpp src/rspdxr2_receiver.cpp src/api_handler.cpp src/logger.cpp src/rsp_tcp.c)
 
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 set(CMAKE_C_FLAGS "-Wall -O3 -march=native")
 set(CMAKE_C_FLAGS_DEBUG "${CMAKE_C_FLAGS_DEBUG} -ggdb")
 
 add_definitions(-D_GNU_SOURCE)
-add_definitions(-DSERVER_NAME="${PROJECT_NAME}")
-add_definitions(-DSERVER_VERSION="${PROJECT_VERSION}")
+#add_definitions(-DSERVER_NAME="${PROJECT_NAME}")
+#add_definitions(-DSERVER_VERSION="${PROJECT_VERSION}")
 
 include_directories(${LIBSDRPLAY_INCLUDE_DIRS})
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/src)
 
 add_executable(rsptcpsrv2 ${SOURCE_FILES} )
 target_link_libraries(rsptcpsrv2 ${LIBSDRPLAY_LIBRARIES} Threads::Threads spdlog::spdlog)
+add_executable(rsptcp_test_client client/rsptcp_test_client.cpp)
 install(TARGETS rsptcpsrv2 DESTINATION bin)
+
+include(CTest)
+if (BUILD_TESTING)
+    add_executable(client_session_health_test
+        tests/client_session_health_test.cpp
+        src/client_session.cpp
+        src/command_handler.cpp
+        src/iq_sample_queue.cpp
+        src/logger.cpp)
+    target_link_libraries(client_session_health_test Threads::Threads spdlog::spdlog)
+    add_test(NAME client_session_health_test COMMAND client_session_health_test)
+endif ()
 
 set(CPACK_GENERATOR DEB)
 set(CPACK_PACKAGE_VENDOR "Lookaniu")

@@ -42,10 +42,16 @@ int rsp_tcp_logger_init(const char *log_file, int verbose);
 void rsp_tcp_logger_shutdown(void);
 void rsp_tcp_logf(rsp_tcp_log_level_t level, const char *format, ...);
 }
+
+#define loginfo(...) rsp_tcp_logf(RSP_TCP_LOG_INFO, __VA_ARGS__)
+#define logerr(...) rsp_tcp_logf(RSP_TCP_LOG_ERROR, __VA_ARGS__)
 #else
 int rsp_tcp_logger_init(const char *log_file, int verbose);
 void rsp_tcp_logger_shutdown(void);
 void rsp_tcp_logf(rsp_tcp_log_level_t level, const char *format, ...);
 #endif
+
+#define loginfo(...) rsp_tcp_logf(RSP_TCP_LOG_INFO, __VA_ARGS__)
+#define logerr(...) rsp_tcp_logf(RSP_TCP_LOG_ERROR, __VA_ARGS__)
 
 #endif

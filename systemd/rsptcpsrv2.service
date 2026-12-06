@@ -1,0 +1,14 @@
+[Unit]
+Description=RSP TCP Server 2
+After=network.target
+
+[Service]
+Type=simple
+User=rsptcpsrv2
+Group=rsptcpsrv2
+ExecStart=/usr/local/bin/rsptcpsrv2 -l /var/local/log/rsptcpsrv2/rsptcpsrv2.log
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

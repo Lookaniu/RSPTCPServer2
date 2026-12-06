@@ -1,44 +1,327 @@
 #include "application.h"
+#include "client_session.h"
+#include "dummy_receiver.h"
+#include "iq_sample_queue.h"
 #include "logger.h"
+#include "network_server.h"
+#include "rspdxr2_receiver.h"
 
+#include "rsp_tcp_api.h"
+#include <atomic>
+#include <csignal>
 #include <cstdio>
 #include <cstring>
+#include <cstdint>
+#include <cerrno>
+#include <exception>
+#include <getopt.h>
+#include <memory>
+#include <stdio.h>
+#include <unistd.h>
 
 extern "C" int rsp_tcp_server_run(int argc, char **argv);
 
-Application::Application(int argc, char **argv)
-    : argc_(argc), argv_(argv)
+namespace
 {
-}
+  volatile std::sig_atomic_t gShutdownSignal = 0;
 
-int Application::run() const
-{
-  const char *log_file = "rsptcpsrv2.log";
-  bool verbose = false;
-
-  for (int i = 1; i < argc_; ++i)
+  extern "C" void applicationSignalHandler(int signalNumber)
   {
-    if (std::strcmp(argv_[i], "-l") == 0)
-    {
-      if (i + 1 >= argc_)
-      {
-        std::fprintf(stderr, "Missing path after -l\n");
-        return 1;
-      }
-      log_file = argv_[++i];
-    }
-    else if (std::strcmp(argv_[i], "-v") == 0)
-    {
-      verbose = true;
-    }
+    gShutdownSignal = signalNumber;
   }
 
-  if (Logger::instance().initialize(log_file, verbose) != 0)
+  class SignalHandlerGuard
   {
+  public:
+    SignalHandlerGuard()
+    {
+      struct sigaction action{};
+      action.sa_handler = applicationSignalHandler;
+      sigemptyset(&action.sa_mask);
+      action.sa_flags = 0;
+
+      for (int signalNumber : mSignals)
+      {
+        if (::sigaction(signalNumber, &action, &mPrevious[mInstalled]) < 0)
+        {
+          const int error = errno;
+          restore();
+          throw std::runtime_error(std::string("Cannot install signal handler: ") +
+                                   std::strerror(error));
+        }
+        ++mInstalled;
+      }
+    }
+
+    ~SignalHandlerGuard() { restore(); }
+
+    SignalHandlerGuard(const SignalHandlerGuard &) = delete;
+    SignalHandlerGuard &operator=(const SignalHandlerGuard &) = delete;
+
+  private:
+    void restore() noexcept
+    {
+      while (mInstalled > 0)
+      {
+        --mInstalled;
+        if (::sigaction(mSignals[mInstalled], &mPrevious[mInstalled],
+                        nullptr) < 0)
+        {
+          std::fprintf(stderr, "Cannot restore signal handler: %s\n",
+                       std::strerror(errno));
+        }
+      }
+    }
+
+    const int mSignals[3] = {SIGINT, SIGTERM, SIGQUIT};
+    struct sigaction mPrevious[3]{};
+    std::size_t mInstalled = 0;
+  };
+}
+
+Application::Application(int argc, char **argv)
+    : mArgC(argc), mArgV(argv)
+{
+  mExitApp = false;
+
+  ParseArguments();
+}
+
+double Application::atofs(char *s)
+{
+  char last;
+  int len;
+  double suff = 1.0;
+  len = strlen(s);
+  last = s[len - 1];
+  s[len - 1] = '\0';
+  switch (last)
+  {
+  case 'g':
+  case 'G':
+    suff *= 1e3;
+    /* fall-through */
+  case 'm':
+  case 'M':
+    suff *= 1e3;
+    /* fall-through */
+  case 'k':
+  case 'K':
+    suff *= 1e3;
+    suff *= atof(s);
+    s[len - 1] = last;
+    return suff;
+  }
+  s[len - 1] = last;
+  return atof(s);
+}
+
+void Application::ParseArguments()
+{
+  static const struct option longOptions[] = {
+      {"dummy-receiver", no_argument, nullptr, 1000},
+      {nullptr, 0, nullptr, 0}};
+  int opt = 0;
+
+  while ((opt = getopt_long(mArgC, mArgV,
+                            "a:p:f:b:s:n:d:P:l:TvADBFRENh",
+                            longOptions, nullptr)) != -1)
+  {
+    switch (opt)
+    {
+    case 1000:
+      mAppConfig.useDummyReceiver = true;
+      mAppConfig.useNetworkServer = true;
+      break;
+    case 'd': // Device number
+      mAppConfig.device = atoi(optarg) - 1;
+      break;
+    case 'b': // Bit depth (8/16)
+      mAppConfig.bitDepth = atoi(optarg);
+      break;
+    case 'P': // Antenna (0/1/2)
+      mRcvInitialConfig.antenna = static_cast<RspAntennaPort>(atoi(optarg));
+      break;
+    case 'f':
+      mRcvInitialConfig.frequencyHz = (uint32_t)atofs(optarg);
+      break;
+    case 's':
+      mRcvInitialConfig.sampleRateHz = (uint32_t)atofs(optarg);
+      break;
+    case 'a': // IP adress (127.0.0.1)
+      mAppConfig.ipAddr = optarg;
+      break;
+    case 'p': // IP Port (1234)
+      mAppConfig.port = atoi(optarg);
+      break;
+    case 'n':
+      // llbuf_num = atoi(optarg);
+      break;
+    case 'l':
+      mAppConfig.logFile = optarg;
+      break;
+    case 'T':
+      mRcvInitialConfig.biasTEnabled = true;
+      break;
+    case 'R':
+      mRcvInitialConfig.referenceOutputEnabled = true;
+      break;
+    case 'v':
+      mAppConfig.verbose = true;
+      break;
+    case 'E':
+      mAppConfig.extendedMode = true;
+      break;
+    case 'N':
+      mAppConfig.useNetworkServer = true;
+      break;
+    case 'A':
+      mRcvInitialConfig.notches |= RSP_TCP_NOTCH_AM;
+      break;
+    case 'D':
+      mRcvInitialConfig.notches |= RSP_TCP_NOTCH_DAB;
+      break;
+    case 'B':
+      mRcvInitialConfig.notches |= RSP_TCP_NOTCH_BROADCAST;
+      break;
+    case 'F':
+      mRcvInitialConfig.notches |= RSP_TCP_NOTCH_RF;
+      break;
+    case 'h':
+    default:
+      return PrintUsage();
+    }
+  }
+}
+
+void Application::PrintUsage()
+{
+  printf(SERVER_NAME
+         ", TCP I/Q data server for SDRPlay receivers, "
+         "version " SERVER_VERSION "\n\n"
+         "Usage:\n"
+         "\t" SERVER_NAME " [OPTIONS]\n\n"
+         "Options:\n"
+         "\t-a listen address\n"
+         "\t-p listen port (default: 1234)\n"
+         "\t-d RSP device to use (default: 1, first found)\n"
+         "\t-P Antenna Port select* (0/1/2, default: 0, Port A)\n"
+         "\t-T Bias-T enable* (default: disabled)\n"
+         "\t-R Refclk output enable* (default: disabled)\n"
+         "\t-f frequency to tune to [Hz]\n"
+         "\t-s samplerate in Hz (default: 2048000 Hz)\n"
+         "\t-n max number of linked list buffers to keep (default: 500)\n"
+         "\t-l log file path (default: rsptcpsrv2.log)\n"
+         "\t-v Verbose output (debug) enable (default: disabled)\n"
+         "\t-E RSP extended mode enable (default: rtl_tcp compatible mode)\n"
+         "\t-N Use the new NetworkServer implementation (migration switch)\n"
+         "\t--dummy-receiver Use synthetic IQ samples (implies -N)\n"
+         "\t-A AM notch enable (default: disabled)\n"
+         "\t-B Broadcast notch enable (default: disabled)\n"
+         "\t-D DAB notch enable (default: disabled)\n"
+         "\t-F RF notch enable (default: disabled)\n"
+         "\t-b Sample bit-depth (8/16 default: 8)\n"
+         "\t-h This help\n");
+
+  mExitApp = true;
+}
+
+bool Application::ValidateConfig()
+{
+  if (mAppConfig.bitDepth != 8 && mAppConfig.bitDepth != 16)
+  {
+    logerr("[RSP] Sample bit-depth must be 8 or 16\n");
+    return false;
+  }
+  if (!mAppConfig.useDummyReceiver && mAppConfig.device < 0)
+  {
+    logerr("[RSP] Device number must be greater than zero\n");
+    return false;
+  }
+  return true;
+}
+
+int Application::run()
+{
+  if (true == mExitApp)
+  {
+    return 0;
+  }
+
+  if (Logger::instance().initialize(mAppConfig.logFile, mAppConfig.verbose) != 0)
+  {
+    fprintf(stderr, "Could not create log instance\n");
     return 1;
   }
 
-  const int result = rsp_tcp_server_run(argc_, argv_);
+  loginfo(SERVER_NAME " version %s\n\n", SERVER_VERSION);
+
+  if (mAppConfig.useNetworkServer && !ValidateConfig())
+  {
+    Logger::instance().shutdown();
+    return 1;
+  }
+
+  int result = 0;
+  if (mAppConfig.useNetworkServer)
+  {
+    try
+    {
+      gShutdownSignal = 0;
+      SignalHandlerGuard signalHandlerGuard;
+      loginfo("[SYS] Using the new NetworkServer implementation");
+      RspReceiverConfig receiverConfig = mRcvInitialConfig;
+      receiverConfig.sampleFormat =
+          mAppConfig.bitDepth == 16 ? RspSampleFormat::Signed16
+                                    : RspSampleFormat::Unsigned8;
+      IQSampleQueue sampleQueue(receiverConfig.sampleFormat);
+      std::atomic<bool> receiverHealthy{true};
+      std::unique_ptr<RSPReceiver> receiver;
+      if (mAppConfig.useDummyReceiver)
+      {
+        loginfo("[SYS] Using the dummy receiver");
+        receiver.reset(new DummyReceiver());
+      }
+      else
+      {
+        receiver.reset(
+            new RSPDXR2Receiver(static_cast<std::uint32_t>(mAppConfig.device)));
+      }
+      receiver->open();
+      receiver->setReferenceOutput(mRcvInitialConfig.referenceOutputEnabled);
+      const auto shutdownRequested = [] { return gShutdownSignal != 0; };
+      ClientSession clientSession(*receiver, receiverConfig, sampleQueue,
+                                   receiverHealthy, mAppConfig.extendedMode,
+                                   shutdownRequested);
+
+      NetworkServer networkServer(
+          mAppConfig.ipAddr, mAppConfig.port,
+          [&clientSession](int clientSocket)
+          {
+            clientSession.run(clientSocket);
+          });
+      networkServer.run(shutdownRequested);
+      if (gShutdownSignal != 0)
+      {
+        loginfo("[SYS] Shutdown requested by signal %d",
+                static_cast<int>(gShutdownSignal));
+      }
+      receiver->close();
+    }
+    catch (const std::exception &error)
+    {
+      logerr("[RSP] NetworkServer receiver failed: %s", error.what());
+      result = 1;
+    }
+  }
+  else
+  {
+    optind = 1;
+    result = rsp_tcp_server_run(mArgC, mArgV);
+  }
+
+  loginfo("bye!");
   Logger::instance().shutdown();
+
   return result;
 }
