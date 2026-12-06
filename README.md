@@ -104,6 +104,7 @@ mode:
 | `-P INPUT` | Initial antenna input: `0` (A), `1` (B), or `2` (Hi-Z) |
 | `-T` | Enable Bias-T at startup |
 | `-R` | Enable reference-clock output at startup |
+| `-H` | Enable HDR mode at startup (requires `-N`; RF frequency must be at least 1 kHz and below 2 MHz; supported on RSPdx/RSPdx-R2) |
 | `-A` | Enable AM notch at startup |
 | `-B` | Enable broadcast notch at startup |
 | `-D` | Enable DAB notch at startup |

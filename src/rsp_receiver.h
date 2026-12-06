@@ -46,6 +46,7 @@ struct RspReceiverConfig
   std::uint32_t notches = 0;
   bool biasTEnabled = false;
   bool referenceOutputEnabled = false;
+  bool hdrEnabled = false;
 };
 
 struct RspDeviceInfo

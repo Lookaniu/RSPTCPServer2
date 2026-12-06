@@ -18,6 +18,8 @@ namespace rspdxr2
 {
   constexpr std::size_t kMaxDevices = 4;
   constexpr std::uint32_t kMaxFrequencyHz = 2000000000;
+  constexpr std::uint32_t kMinHdrFrequencyHz = 1000;
+  constexpr std::uint32_t kMaxHdrFrequencyHz = 2000000;
   constexpr std::uint32_t kMinSampleRateHz = 2000000 / 64;
   constexpr std::uint32_t kMaxSampleRateHz = 10000000;
   constexpr std::uint32_t kMaxDecimation = 64;
@@ -196,6 +198,13 @@ public:
     {
       throw std::invalid_argument("Unsupported RSPdx-R2 frequency");
     }
+    if (config.hdrEnabled &&
+        (config.frequencyHz < rspdxr2::kMinHdrFrequencyHz ||
+         config.frequencyHz >= rspdxr2::kMaxHdrFrequencyHz))
+    {
+      throw std::invalid_argument(
+          "RSPdx-R2 HDR mode requires an RF frequency from 1 kHz to below 2 MHz");
+    }
     if (config.referenceOutputEnabled)
     {
       throw std::invalid_argument(
@@ -226,6 +235,7 @@ public:
     mChannelParams->ctrlParams.decimation.enable = rate.decimation > 1;
     mChannelParams->ctrlParams.decimation.decimationFactor = rate.decimation;
     mChannelParams->ctrlParams.decimation.wideBandSignal = 1;
+    mDeviceParams->devParams->rspDxParams.hdrEnable = config.hdrEnabled;
 
     mCallbacks.StreamACbFn = &Impl::streamCallback;
     mCallbacks.StreamBCbFn = &Impl::streamCallback;
@@ -248,6 +258,10 @@ public:
       setBiasT(config.biasTEnabled);
       setAntenna(config.antenna);
       setNotches(config.notches);
+      if (config.hdrEnabled)
+      {
+        setHdrMode(true);
+      }
     }
     catch (const std::exception &)
     {
@@ -304,6 +318,13 @@ public:
     if (frequencyHz > rspdxr2::kMaxFrequencyHz)
     {
       throw std::invalid_argument("Unsupported RSPdx-R2 frequency");
+    }
+    if (mConfig.hdrEnabled &&
+        (frequencyHz < rspdxr2::kMinHdrFrequencyHz ||
+         frequencyHz >= rspdxr2::kMaxHdrFrequencyHz))
+    {
+      throw std::invalid_argument(
+          "RSPdx-R2 HDR mode requires an RF frequency from 1 kHz to below 2 MHz");
     }
     if (mConfig.antenna == RspAntennaPort::HiZ &&
         frequencyHz >= 200000000)
@@ -519,11 +540,20 @@ public:
   void setHdrMode(bool enabled)
   {
     requireStarted();
+    if (enabled &&
+        (mConfig.frequencyHz < rspdxr2::kMinHdrFrequencyHz ||
+         mConfig.frequencyHz >= rspdxr2::kMaxHdrFrequencyHz))
+    {
+      throw std::invalid_argument(
+          "RSPdx-R2 HDR mode requires an RF frequency from 1 kHz to below 2 MHz");
+    }
     mDeviceParams->devParams->rspDxParams.hdrEnable = enabled;
     checkUpdateResult(
         "Update HDR mode",
         mApi.update(mDevice, mDevice->tuner, sdrplay_api_Update_None,
                      sdrplay_api_Update_RspDx_HdrEnable));
+    mConfig.hdrEnabled = enabled;
+    loginfo("[RSP] HDR mode %s", enabled ? "enabled" : "disabled");
   }
 
   void setNotches(std::uint32_t notches)
@@ -543,6 +573,11 @@ public:
                 sdrplay_api_Update_RspDx_RfDabNotchControl |
                 sdrplay_api_Update_RspDx_RfNotchControl)));
     mConfig.notches = notches;
+    loginfo("[RSP] Notch filters set: DAB=%u, broadcast=%u",
+            static_cast<unsigned int>(
+               (notches & rspdxr2::kDabNotch) != 0),
+            static_cast<unsigned int>(
+               (notches & rspdxr2::kBroadcastNotch) != 0));
   }
 
   void setSampleCallback(RspSampleCallback callback, void *context)

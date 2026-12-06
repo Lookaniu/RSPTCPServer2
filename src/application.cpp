@@ -24,6 +24,8 @@ extern "C" int rsp_tcp_server_run(int argc, char **argv);
 namespace
 {
   volatile std::sig_atomic_t gShutdownSignal = 0;
+  constexpr std::uint32_t kMinHdrFrequencyHz = 1000;
+  constexpr std::uint32_t kMaxHdrFrequencyHz = 2000000;
 
   extern "C" void applicationSignalHandler(int signalNumber)
   {
@@ -124,7 +126,7 @@ void Application::ParseArguments()
   int opt = 0;
 
   while ((opt = getopt_long(mArgC, mArgV,
-                            "a:p:f:b:s:n:d:P:l:TvADBFRENh",
+                            "a:p:f:b:s:n:d:P:l:TvADBFRENHh",
                             longOptions, nullptr)) != -1)
   {
     switch (opt)
@@ -165,6 +167,9 @@ void Application::ParseArguments()
       break;
     case 'R':
       mRcvInitialConfig.referenceOutputEnabled = true;
+      break;
+    case 'H':
+      mRcvInitialConfig.hdrEnabled = true;
       break;
     case 'v':
       mAppConfig.verbose = true;
@@ -208,6 +213,7 @@ void Application::PrintUsage()
          "\t-P Antenna Port select* (0/1/2, default: 0, Port A)\n"
          "\t-T Bias-T enable* (default: disabled)\n"
          "\t-R Refclk output enable* (default: disabled)\n"
+         "\t-H HDR mode enable* (requires -N and an RF frequency from 1 kHz to below 2 MHz)\n"
          "\t-f frequency to tune to [Hz]\n"
          "\t-s samplerate in Hz (default: 2048000 Hz)\n"
          "\t-n max number of linked list buffers to keep (default: 500)\n"
@@ -238,6 +244,13 @@ bool Application::ValidateConfig()
     logerr("[RSP] Device number must be greater than zero\n");
     return false;
   }
+  if (mRcvInitialConfig.hdrEnabled &&
+      (mRcvInitialConfig.frequencyHz < kMinHdrFrequencyHz ||
+       mRcvInitialConfig.frequencyHz >= kMaxHdrFrequencyHz))
+  {
+    logerr("[RSP] HDR mode requires an RF frequency from 1 kHz to below 2 MHz");
+    return false;
+  }
   return true;
 }
 
@@ -255,6 +268,13 @@ int Application::run()
   }
 
   loginfo(SERVER_NAME " version %s\n\n", SERVER_VERSION);
+
+  if (mRcvInitialConfig.hdrEnabled && !mAppConfig.useNetworkServer)
+  {
+    logerr("[RSP] HDR startup option requires the NetworkServer path (-N)");
+    Logger::instance().shutdown();
+    return 1;
+  }
 
   if (mAppConfig.useNetworkServer && !ValidateConfig())
   {

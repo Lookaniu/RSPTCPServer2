@@ -62,6 +62,12 @@ void DummyReceiver::start(const RspReceiverConfig &config)
   {
     throw std::invalid_argument("Unsupported dummy receiver frequency");
   }
+  if (config.hdrEnabled &&
+      (config.frequencyHz < 1000 || config.frequencyHz >= 2000000))
+  {
+    throw std::invalid_argument(
+        "Dummy RSPdx-R2 HDR mode requires an RF frequency from 1 kHz to below 2 MHz");
+  }
   if (config.referenceOutputEnabled)
   {
     throw std::invalid_argument(
@@ -88,6 +94,7 @@ void DummyReceiver::start(const RspReceiverConfig &config)
   }
 
   mConfig = config;
+  mHdrEnabled = config.hdrEnabled;
   mSampleRateHz.store(config.sampleRateHz);
   mStopRequested.store(false);
   mWorker = std::thread(&DummyReceiver::generateSamples, this);
@@ -132,6 +139,11 @@ void DummyReceiver::setFrequency(std::uint32_t frequencyHz)
   }
   std::lock_guard<std::mutex> lock(mMutex);
   requireStarted();
+  if (mHdrEnabled && (frequencyHz < 1000 || frequencyHz >= 2000000))
+  {
+    throw std::invalid_argument(
+        "Dummy RSPdx-R2 HDR mode requires an RF frequency from 1 kHz to below 2 MHz");
+  }
   if (mConfig.antenna == RspAntennaPort::HiZ &&
       frequencyHz >= 200000000)
   {
@@ -217,7 +229,14 @@ void DummyReceiver::setHdrMode(bool enabled)
 {
   std::lock_guard<std::mutex> lock(mMutex);
   requireStarted();
+  if (enabled &&
+      (mConfig.frequencyHz < 1000 || mConfig.frequencyHz >= 2000000))
+  {
+    throw std::invalid_argument(
+        "Dummy RSPdx-R2 HDR mode requires an RF frequency from 1 kHz to below 2 MHz");
+  }
   mHdrEnabled = enabled;
+  mConfig.hdrEnabled = enabled;
 }
 
 void DummyReceiver::setNotches(std::uint32_t notches)
