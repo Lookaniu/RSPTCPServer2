@@ -349,6 +349,8 @@ public:
         rspdxr2::gainBand(mConfig.frequencyHz);
     mRfChanged = false;
     mChannelParams->tunerParams.rfFreq.rfHz = frequencyHz;
+    loginfo("[RSP] Updating frequency to %u Hz",
+            static_cast<unsigned int>(frequencyHz));
     checkUpdateResult("Update frequency",
                       mApi.update(mDevice, mDevice->tuner,
                                    sdrplay_api_Update_Tuner_Frf,
