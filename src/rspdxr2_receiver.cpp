@@ -7,9 +7,11 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 namespace rspdxr2
 {
@@ -233,7 +235,7 @@ public:
     {
       if (rate.decimation > 1)
       {
-        checkApiResult(
+        checkUpdateResult(
             "Update decimation",
             mApi.update(mDevice, mDevice->tuner,
                          sdrplay_api_Update_Ctrl_Decimation,
@@ -306,14 +308,31 @@ public:
       throw std::invalid_argument(
           "RSPdx-R2 antenna C is only available below 200 MHz");
     }
+    if (frequencyHz == mConfig.frequencyHz)
+    {
+      return;
+    }
 
     const std::uint32_t previousGainBand =
         rspdxr2::gainBand(mConfig.frequencyHz);
+    mRfChanged = false;
     mChannelParams->tunerParams.rfFreq.rfHz = frequencyHz;
-    checkApiResult("Update frequency",
-                   mApi.update(mDevice, mDevice->tuner,
-                                sdrplay_api_Update_Tuner_Frf,
-                                sdrplay_api_Update_Ext1_None));
+    checkUpdateResult("Update frequency",
+                      mApi.update(mDevice, mDevice->tuner,
+                                   sdrplay_api_Update_Tuner_Frf,
+                                   sdrplay_api_Update_Ext1_None));
+
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    while (!mRfChanged && std::chrono::steady_clock::now() < deadline)
+    {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    if (!mRfChanged)
+    {
+      throw std::runtime_error("RSPdx-R2 frequency update timed out");
+    }
+
     mConfig.frequencyHz = frequencyHz;
     if (previousGainBand != rspdxr2::gainBand(frequencyHz))
     {
@@ -331,17 +350,17 @@ public:
     mChannelParams->ctrlParams.decimation.enable = rate.decimation > 1;
     mChannelParams->ctrlParams.decimation.decimationFactor = rate.decimation;
     mChannelParams->ctrlParams.decimation.wideBandSignal = 1;
-    checkApiResult(
+    checkUpdateResult(
         "Update sample rate",
         mApi.update(mDevice, mDevice->tuner,
                      static_cast<sdrplay_api_ReasonForUpdateT>(
                          sdrplay_api_Update_Dev_Fs |
                          sdrplay_api_Update_Ctrl_Decimation),
                      sdrplay_api_Update_Ext1_None));
-    checkApiResult("Update bandwidth",
-                   mApi.update(mDevice, mDevice->tuner,
-                                sdrplay_api_Update_Tuner_BwType,
-                                sdrplay_api_Update_Ext1_None));
+    checkUpdateResult("Update bandwidth",
+                      mApi.update(mDevice, mDevice->tuner,
+                                   sdrplay_api_Update_Tuner_BwType,
+                                   sdrplay_api_Update_Ext1_None));
     mConfig.sampleRateHz = sampleRateHz;
   }
 
@@ -357,7 +376,7 @@ public:
     mChannelParams->ctrlParams.agc.decay_threshold_dB = 5;
     mChannelParams->tunerParams.gain.gRdB = gain.ifGainReductionDb;
     mChannelParams->tunerParams.gain.LNAstate = gain.lnaState;
-    checkApiResult(
+    checkUpdateResult(
         "Update gain",
         mApi.update(mDevice, mDevice->tuner,
                      static_cast<sdrplay_api_ReasonForUpdateT>(
@@ -424,7 +443,7 @@ public:
   {
     requireStarted();
     mDeviceParams->devParams->ppm = static_cast<double>(ppm);
-    checkApiResult(
+    checkUpdateResult(
         "Update frequency correction",
         mApi.update(mDevice, mDevice->tuner, sdrplay_api_Update_Dev_Ppm,
                      sdrplay_api_Update_Ext1_None));
@@ -455,10 +474,10 @@ public:
     }
 
     mDeviceParams->devParams->rspDxParams.antennaSel = selectedAntenna;
-    checkApiResult("Update antenna",
-                   mApi.update(mDevice, mDevice->tuner,
-                                sdrplay_api_Update_None,
-                                sdrplay_api_Update_RspDx_AntennaControl));
+    checkUpdateResult("Update antenna",
+                      mApi.update(mDevice, mDevice->tuner,
+                                   sdrplay_api_Update_None,
+                                   sdrplay_api_Update_RspDx_AntennaControl));
     mConfig.antenna = antenna;
   }
 
@@ -466,10 +485,10 @@ public:
   {
     requireStarted();
     mDeviceParams->devParams->rspDxParams.biasTEnable = enabled;
-    checkApiResult("Update Bias-T",
-                   mApi.update(mDevice, mDevice->tuner,
-                                sdrplay_api_Update_None,
-                                sdrplay_api_Update_RspDx_BiasTControl));
+    checkUpdateResult("Update Bias-T",
+                      mApi.update(mDevice, mDevice->tuner,
+                                   sdrplay_api_Update_None,
+                                   sdrplay_api_Update_RspDx_BiasTControl));
     mConfig.biasTEnabled = enabled;
   }
 
@@ -488,7 +507,7 @@ public:
   {
     requireStarted();
     mDeviceParams->devParams->rspDxParams.hdrEnable = enabled;
-    checkApiResult(
+    checkUpdateResult(
         "Update HDR mode",
         mApi.update(mDevice, mDevice->tuner, sdrplay_api_Update_None,
                      sdrplay_api_Update_RspDx_HdrEnable));
@@ -503,7 +522,7 @@ public:
         (notches & rspdxr2::kDabNotch) != 0;
     mDeviceParams->devParams->rspDxParams.rfNotchEnable =
         (notches & rspdxr2::kBroadcastNotch) != 0;
-    checkApiResult(
+    checkUpdateResult(
         "Update notches",
         mApi.update(
             mDevice, mDevice->tuner, sdrplay_api_Update_None,
@@ -566,11 +585,24 @@ private:
     }
   }
 
+  void checkUpdateResult(const char *operation, sdrplay_api_ErrT result)
+  {
+    if (result == sdrplay_api_ServiceNotResponding)
+    {
+      mDeviceFailed = true;
+    }
+    checkApiResult(operation, result);
+  }
+
   static void streamCallback(short *iSamples, short *qSamples,
-                             sdrplay_api_StreamCbParamsT *, unsigned int count,
+                             sdrplay_api_StreamCbParamsT *params, unsigned int count,
                              unsigned int, void *context)
   {
     Impl *receiver = static_cast<Impl *>(context);
+    if (receiver && params && params->rfChanged)
+    {
+      receiver->mRfChanged = true;
+    }
     if (receiver && receiver->mSampleCallback)
     {
       receiver->mSampleCallback(iSamples, qSamples, count,
@@ -620,6 +652,7 @@ private:
   bool mApiOpened = false;
   bool mStarted = false;
   std::atomic<bool> mDeviceFailed{false};
+  std::atomic<bool> mRfChanged{false};
 };
 
 RSPDXR2Receiver::RSPDXR2Receiver(std::uint32_t deviceIndex)
