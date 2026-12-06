@@ -43,7 +43,7 @@ sdrplay_api_ErrT ApiHandler::releaseDevice(sdrplay_api_DeviceT *device)
 }
 
 sdrplay_api_ErrT ApiHandler::getDeviceParams(
-    sdrplay_api_DeviceT *device,
+    HANDLE device,
     sdrplay_api_DeviceParamsT **params)
 {
   return sdrplay_api_GetDeviceParams(device, params);

@@ -157,7 +157,7 @@ public:
 
     sdrplay_api_DeviceParamsT *deviceParams = nullptr;
     checkApiResult("GetDeviceParams",
-                   mApi.getDeviceParams(selectedDevice, &deviceParams));
+                   mApi.getDeviceParams(selectedDevice->dev, &deviceParams));
     if (!deviceParams || !deviceParams->devParams || !deviceParams->rxChannelA)
     {
       throw std::runtime_error("SDRplay returned incomplete device parameters");

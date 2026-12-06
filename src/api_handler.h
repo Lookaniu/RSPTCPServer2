@@ -20,7 +20,7 @@ public:
   sdrplay_api_ErrT selectDevice(sdrplay_api_DeviceT *device);
   sdrplay_api_ErrT releaseDevice(sdrplay_api_DeviceT *device);
   sdrplay_api_ErrT getDeviceParams(
-      sdrplay_api_DeviceT *device,
+      HANDLE device,
       sdrplay_api_DeviceParamsT **params);
   sdrplay_api_ErrT init(sdrplay_api_DeviceT *device,
                         sdrplay_api_CallbackFnsT *callbacks,
