@@ -212,14 +212,15 @@ public:
     const SampleRateSettings rate = sampleRateSettings(config.sampleRateHz);
     mDeviceFailed = false;
     mConfig = config;
-    mLnaState = config.gain.lnaState;
+    mConfig.gain = gainSettingsForIndex(config.gain.gainIndex);
+    mLnaState = mConfig.gain.lnaState;
 
     mDeviceParams->devParams->fsFreq.fsHz = rate.deviceRateHz;
     mChannelParams->tunerParams.rfFreq.rfHz = config.frequencyHz;
     mChannelParams->tunerParams.bwType = rate.bandwidth;
     mChannelParams->tunerParams.ifType = sdrplay_api_IF_Zero;
-    mChannelParams->tunerParams.gain.gRdB = config.gain.ifGainReductionDb;
-    mChannelParams->tunerParams.gain.LNAstate = config.gain.lnaState;
+    mChannelParams->tunerParams.gain.gRdB = mConfig.gain.ifGainReductionDb;
+    mChannelParams->tunerParams.gain.LNAstate = mConfig.gain.lnaState;
     mChannelParams->ctrlParams.dcOffset.DCenable = 1;
     mChannelParams->ctrlParams.dcOffset.IQenable = 1;
     mChannelParams->ctrlParams.decimation.enable = rate.decimation > 1;
@@ -243,7 +244,7 @@ public:
                          sdrplay_api_Update_Ctrl_Decimation,
                          sdrplay_api_Update_Ext1_None));
       }
-      setGain(config.gain);
+      setGain(mConfig.gain);
       setBiasT(config.biasTEnabled);
       setAntenna(config.antenna);
       setNotches(config.notches);
@@ -396,7 +397,17 @@ public:
     {
       throw std::invalid_argument("Invalid RSPdx-R2 gain index");
     }
+    RspGainSettings gain = gainSettingsForIndex(static_cast<int>(index));
+    setGain(gain);
+    return gain;
+  }
 
+  RspGainSettings gainSettingsForIndex(int index) const
+  {
+    if (index < 0 || index >= 29)
+    {
+      throw std::invalid_argument("Invalid RSPdx-R2 gain index");
+    }
     const std::uint8_t *ifGainReductions = nullptr;
     const std::uint8_t *lnaStates = nullptr;
     if (mConfig.frequencyHz < 60000000)
@@ -435,10 +446,9 @@ public:
     }
 
     RspGainSettings gain = mConfig.gain;
-    gain.gainIndex = static_cast<int>(index);
+    gain.gainIndex = index;
     gain.ifGainReductionDb = ifGainReductions[index];
     gain.lnaState = lnaStates[index];
-    setGain(gain);
     return gain;
   }
 

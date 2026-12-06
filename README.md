@@ -80,7 +80,7 @@ Start the server with defaults:
 
 By default, the server listens on `127.0.0.1:1234`, uses the first detected
 device, tunes to 100 MHz, requests a 2 MHz sample rate, and streams 8-bit I/Q
-samples.
+samples. The receiver starts at the lowest gain-table setting (index 0).
 
 Example: listen on all IPv4 interfaces, use device 1, and enable RSP extended
 mode:

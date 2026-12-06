@@ -31,8 +31,8 @@ struct RspGainSettings
 {
   bool agcEnabled = true;
   int agcSetPointDbfs = -30;
-  int ifGainReductionDb = 40;
-  int lnaState = 4;
+  int ifGainReductionDb = 59;
+  int lnaState = 26;
   int gainIndex = 0;
 };
 
