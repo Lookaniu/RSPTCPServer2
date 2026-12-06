@@ -1,6 +1,7 @@
 #include "rspdxr2_receiver.h"
 #include "rsp_api_guard.h"
 #include "api_handler.h"
+#include "logger.h"
 #include "rsp_tcp_api.h"
 
 #include <sdrplay_api.h>
@@ -211,6 +212,7 @@ public:
     const SampleRateSettings rate = sampleRateSettings(config.sampleRateHz);
     mDeviceFailed = false;
     mConfig = config;
+    mLnaState = config.gain.lnaState;
 
     mDeviceParams->devParams->fsFreq.fsHz = rate.deviceRateHz;
     mChannelParams->tunerParams.rfFreq.rfHz = config.frequencyHz;
@@ -384,6 +386,7 @@ public:
                          sdrplay_api_Update_Tuner_Gr),
                      sdrplay_api_Update_Ext1_None));
     mConfig.gain = gain;
+    mLnaState = gain.lnaState;
   }
 
   RspGainSettings setGainIndex(std::uint32_t index)
@@ -620,12 +623,20 @@ private:
       return;
     }
 
-    if (event == sdrplay_api_DeviceRemoved ||
-        event == sdrplay_api_DeviceFailure)
+    switch (event)
     {
-      receiver->mDeviceFailed = true;
-    }
-    else if (event == sdrplay_api_PowerOverloadChange && params)
+    case sdrplay_api_GainChange:
+      if (params && params->gainParams.gRdB < 200)
+      {
+        loginfo("[RSP] IF Gain (GR): %u dB, LNA GR: %u dB, LNA State: %u, "
+                "System Gain: %0.1f dB",
+                static_cast<unsigned int>(params->gainParams.gRdB),
+                static_cast<unsigned int>(params->gainParams.lnaGRdB),
+                static_cast<unsigned int>(receiver->mLnaState.load()),
+                params->gainParams.currGain);
+      }
+      break;
+    case sdrplay_api_PowerOverloadChange:
     {
       const sdrplay_api_ErrT result = receiver->mApi.update(
           receiver->mDevice, tuner,
@@ -634,7 +645,35 @@ private:
       if (result != sdrplay_api_Success)
       {
         receiver->mDeviceFailed = true;
+        logerr("[RSP] Failed to acknowledge ADC overload (%d)",
+               static_cast<int>(result));
       }
+
+      if (params &&
+          params->powerOverloadParams.powerOverloadChangeType ==
+              sdrplay_api_Overload_Detected)
+      {
+        loginfo("[RSP] ADC Overload detected");
+      }
+      else if (params &&
+               params->powerOverloadParams.powerOverloadChangeType ==
+                   sdrplay_api_Overload_Corrected)
+      {
+        loginfo("[RSP] ADC Overload corrected");
+      }
+      break;
+    }
+    case sdrplay_api_DeviceRemoved:
+      receiver->mDeviceFailed = true;
+      logerr("[RSP] Device removed");
+      break;
+    case sdrplay_api_RspDuoModeChange:
+      loginfo("[RSP] RSPduo mode changed");
+      break;
+    case sdrplay_api_DeviceFailure:
+      receiver->mDeviceFailed = true;
+      logerr("[RSP] Device failure");
+      break;
     }
   }
 
@@ -651,6 +690,7 @@ private:
   RspDeviceInfo mInfo;
   bool mApiOpened = false;
   bool mStarted = false;
+  std::atomic<int> mLnaState{0};
   std::atomic<bool> mDeviceFailed{false};
   std::atomic<bool> mRfChanged{false};
 };

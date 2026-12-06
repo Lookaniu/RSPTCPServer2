@@ -175,7 +175,7 @@ described there is not implemented in the current server.
 
 ## Release
 
-The current project version is 0.0.3. Gain behavior varies by model and
+The current project version is 0.0.4. Gain behavior varies by model and
 frequency band. See the [changelog](Changelog.md) for version history.
 
 ## License and acknowledgements

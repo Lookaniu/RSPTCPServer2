@@ -22,8 +22,6 @@ set(CMAKE_C_FLAGS "-Wall -O3 -march=native")
 set(CMAKE_C_FLAGS_DEBUG "${CMAKE_C_FLAGS_DEBUG} -ggdb")
 
 add_definitions(-D_GNU_SOURCE)
-#add_definitions(-DSERVER_NAME="${PROJECT_NAME}")
-#add_definitions(-DSERVER_VERSION="${PROJECT_VERSION}")
 
 include_directories(${LIBSDRPLAY_INCLUDE_DIRS})
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/src)
