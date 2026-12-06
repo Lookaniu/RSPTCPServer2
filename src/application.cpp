@@ -24,7 +24,9 @@ extern "C" int rsp_tcp_server_run(int argc, char **argv);
 namespace
 {
   volatile std::sig_atomic_t gShutdownSignal = 0;
-  constexpr std::uint32_t kMinHdrFrequencyHz = 1000;
+  constexpr std::uint32_t kMinFrequencyHz = 1000;
+  constexpr std::uint32_t kMaxFrequencyHz = 2000000000;
+  constexpr std::uint32_t kMinHdrFrequencyHz = kMinFrequencyHz;
   constexpr std::uint32_t kMaxHdrFrequencyHz = 2000000;
 
   extern "C" void applicationSignalHandler(int signalNumber)
@@ -242,6 +244,12 @@ bool Application::ValidateConfig()
   if (!mAppConfig.useDummyReceiver && mAppConfig.device < 0)
   {
     logerr("[RSP] Device number must be greater than zero\n");
+    return false;
+  }
+  if (mRcvInitialConfig.frequencyHz < kMinFrequencyHz ||
+      mRcvInitialConfig.frequencyHz > kMaxFrequencyHz)
+  {
+    logerr("[RSP] Frequency must be from 1 kHz to 2 GHz");
     return false;
   }
   if (mRcvInitialConfig.hdrEnabled &&

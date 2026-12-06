@@ -10,6 +10,7 @@
 
 namespace
 {
+  constexpr std::uint32_t kMinFrequencyHz = 1000;
   constexpr std::uint32_t kMaxFrequencyHz = 2000000000;
   constexpr std::uint32_t kMinSampleRateHz = 2000000 / 64;
   constexpr std::uint32_t kMaxSampleRateHz = 10000000;
@@ -58,9 +59,11 @@ void DummyReceiver::start(const RspReceiverConfig &config)
 {
   const SampleRateSettings rate = sampleRateSettings(config.sampleRateHz);
   validateNotches(config.notches);
-  if (config.frequencyHz > kMaxFrequencyHz)
+  if (config.frequencyHz < kMinFrequencyHz ||
+      config.frequencyHz > kMaxFrequencyHz)
   {
-    throw std::invalid_argument("Unsupported dummy receiver frequency");
+    throw std::invalid_argument(
+        "Dummy receiver frequency must be from 1 kHz to 2 GHz");
   }
   if (config.hdrEnabled &&
       (config.frequencyHz < 1000 || config.frequencyHz >= 2000000))
@@ -133,9 +136,11 @@ bool DummyReceiver::isHealthy() const { return true; }
 
 void DummyReceiver::setFrequency(std::uint32_t frequencyHz)
 {
-  if (frequencyHz > kMaxFrequencyHz)
+  if (frequencyHz < kMinFrequencyHz ||
+      frequencyHz > kMaxFrequencyHz)
   {
-    throw std::invalid_argument("Unsupported dummy receiver frequency");
+    throw std::invalid_argument(
+        "Dummy receiver frequency must be from 1 kHz to 2 GHz");
   }
   std::lock_guard<std::mutex> lock(mMutex);
   requireStarted();

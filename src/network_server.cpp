@@ -115,6 +115,7 @@ void NetworkServer::run(const std::function<bool()> &shutdownRequested)
 
   loginfo("[SYS] Waiting for clients on %s:%d",
           mAddress.c_str(), mPort);
+  loginfo("[SYS] Press CTRL-C to stop the server");
 
   while (mRunning.load() &&
          !(shutdownRequested && shutdownRequested()))

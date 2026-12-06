@@ -97,7 +97,7 @@ mode:
 | `-a ADDRESS` | Listen address (default: `127.0.0.1`) |
 | `-p PORT` | TCP port (default: `1234`) |
 | `-d DEVICE` | Device number, starting at `1` (default: first detected device) |
-| `-f HZ` | Initial center frequency in hertz (default: `100000000`) |
+| `-f HZ` | Initial center frequency in hertz, from `1000` to `2000000000` (default: `100000000`) |
 | `-s HZ` | Initial sample rate in samples per second (default: `2000000`) |
 | `-b BITS` | I/Q sample depth: `8` or `16` (default: `8`) |
 | `-n COUNT` | Maximum queued sample buffers (default: `500`) |

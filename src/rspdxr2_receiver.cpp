@@ -17,8 +17,9 @@
 namespace rspdxr2
 {
   constexpr std::size_t kMaxDevices = 4;
+  constexpr std::uint32_t kMinFrequencyHz = 1000;
   constexpr std::uint32_t kMaxFrequencyHz = 2000000000;
-  constexpr std::uint32_t kMinHdrFrequencyHz = 1000;
+  constexpr std::uint32_t kMinHdrFrequencyHz = kMinFrequencyHz;
   constexpr std::uint32_t kMaxHdrFrequencyHz = 2000000;
   constexpr std::uint32_t kMinSampleRateHz = 2000000 / 64;
   constexpr std::uint32_t kMaxSampleRateHz = 10000000;
@@ -194,9 +195,11 @@ public:
     {
       throw std::logic_error("RSPdx-R2 receiver is already started");
     }
-    if (config.frequencyHz > rspdxr2::kMaxFrequencyHz)
+    if (config.frequencyHz < rspdxr2::kMinFrequencyHz ||
+        config.frequencyHz > rspdxr2::kMaxFrequencyHz)
     {
-      throw std::invalid_argument("Unsupported RSPdx-R2 frequency");
+      throw std::invalid_argument(
+          "RSPdx-R2 frequency must be from 1 kHz to 2 GHz");
     }
     if (config.hdrEnabled &&
         (config.frequencyHz < rspdxr2::kMinHdrFrequencyHz ||
@@ -241,6 +244,7 @@ public:
     mCallbacks.StreamBCbFn = &Impl::streamCallback;
     mCallbacks.EventCbFn = &Impl::eventCallback;
 
+    mStopping = false;
     checkApiResult("Init", mApi.init(mDevice, &mCallbacks, this));
     mStarted = true;
 
@@ -265,6 +269,7 @@ public:
     }
     catch (const std::exception &)
     {
+      mStopping = true;
       const sdrplay_api_ErrT result = mApi.uninit(mDevice);
       if (result == sdrplay_api_Success)
       {
@@ -287,6 +292,7 @@ public:
       return;
     }
 
+    mStopping = true;
     checkApiResult("Uninit", mApi.uninit(mDevice));
     mStarted = false;
   }
@@ -315,9 +321,11 @@ public:
   void setFrequency(std::uint32_t frequencyHz)
   {
     requireStarted();
-    if (frequencyHz > rspdxr2::kMaxFrequencyHz)
+    if (frequencyHz < rspdxr2::kMinFrequencyHz ||
+        frequencyHz > rspdxr2::kMaxFrequencyHz)
     {
-      throw std::invalid_argument("Unsupported RSPdx-R2 frequency");
+      throw std::invalid_argument(
+          "RSPdx-R2 frequency must be from 1 kHz to 2 GHz");
     }
     if (mConfig.hdrEnabled &&
         (frequencyHz < rspdxr2::kMinHdrFrequencyHz ||
@@ -683,11 +691,18 @@ private:
       break;
     case sdrplay_api_PowerOverloadChange:
     {
+      if (receiver->mStopping.load())
+      {
+        break;
+      }
+
       const sdrplay_api_ErrT result = receiver->mApi.update(
           receiver->mDevice, tuner,
           sdrplay_api_Update_Ctrl_OverloadMsgAck,
           sdrplay_api_Update_Ext1_None);
-      if (result != sdrplay_api_Success)
+      if (result != sdrplay_api_Success &&
+          !(result == sdrplay_api_NotInitialised &&
+            receiver->mStopping.load()))
       {
         receiver->mDeviceFailed = true;
         logerr("[RSP] Failed to acknowledge ADC overload (%d)",
@@ -738,6 +753,7 @@ private:
   std::atomic<int> mLnaState{0};
   std::atomic<bool> mDeviceFailed{false};
   std::atomic<bool> mRfChanged{false};
+  std::atomic<bool> mStopping{false};
 };
 
 RSPDXR2Receiver::RSPDXR2Receiver(std::uint32_t deviceIndex)
