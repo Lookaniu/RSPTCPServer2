@@ -16,7 +16,7 @@
 
 namespace rspdxr2
 {
-  constexpr std::size_t kMaxDevices = 4;
+  constexpr std::size_t kMaxDevices = SDRPLAY_MAX_DEVICES;
   constexpr std::uint32_t kMinFrequencyHz = 1000;
   constexpr std::uint32_t kMaxFrequencyHz = 2000000000;
   constexpr std::uint32_t kMinHdrFrequencyHz = kMinFrequencyHz;

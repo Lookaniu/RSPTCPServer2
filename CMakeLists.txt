@@ -15,7 +15,7 @@ message(STATUS "LIBSDRPLAY_LIBRARIES - ${LIBSDRPLAY_LIBRARIES}")
 
 set(CMAKE_BUILD_TYPE Release)
 
-set(SOURCE_FILES src/rsptcpsrv2.cpp src/application.cpp src/client_session.cpp src/command_handler.cpp src/dummy_receiver.cpp src/iq_sample_queue.cpp src/network_server.cpp src/rspdxr2_receiver.cpp src/api_handler.cpp src/logger.cpp src/rsp_tcp.c)
+set(SOURCE_FILES src/rsptcpsrv2.cpp src/application.cpp src/client_session.cpp src/command_handler.cpp src/dummy_receiver.cpp src/iq_sample_queue.cpp src/network_server.cpp src/receiver_discovery.cpp src/rsp1_receiver.cpp src/rsp2_receiver.cpp src/rspdxr2_receiver.cpp src/api_handler.cpp src/logger.cpp src/rsp_tcp.c)
 
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 set(CMAKE_C_FLAGS "-Wall -O3 -march=native")

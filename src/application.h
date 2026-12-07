@@ -14,7 +14,7 @@ typedef struct SAppConfig {
   int port = 1234;
   bool verbose = false;
   bool extendedMode = false;
-  bool useNetworkServer = false;
+  bool useNetworkServer = true;
   bool useDummyReceiver = false;
 } AppConfig;
 

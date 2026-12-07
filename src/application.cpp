@@ -4,6 +4,9 @@
 #include "iq_sample_queue.h"
 #include "logger.h"
 #include "network_server.h"
+#include "receiver_discovery.h"
+#include "rsp1_receiver.h"
+#include "rsp2_receiver.h"
 #include "rspdxr2_receiver.h"
 
 #include "rsp_tcp_api.h"
@@ -124,18 +127,18 @@ void Application::ParseArguments()
 {
   static const struct option longOptions[] = {
       {"dummy-receiver", no_argument, nullptr, 1000},
+      {"legacy-server", no_argument, nullptr, 'L'},
       {nullptr, 0, nullptr, 0}};
   int opt = 0;
 
   while ((opt = getopt_long(mArgC, mArgV,
-                            "a:p:f:b:s:n:d:P:l:TvADBFRENHh",
+                            "a:p:f:b:s:n:d:P:l:TvADBFRENHhL",
                             longOptions, nullptr)) != -1)
   {
     switch (opt)
     {
     case 1000:
       mAppConfig.useDummyReceiver = true;
-      mAppConfig.useNetworkServer = true;
       break;
     case 'd': // Device number
       mAppConfig.device = atoi(optarg) - 1;
@@ -182,6 +185,9 @@ void Application::ParseArguments()
     case 'N':
       mAppConfig.useNetworkServer = true;
       break;
+    case 'L':
+      mAppConfig.useNetworkServer = false;
+      break;
     case 'A':
       mRcvInitialConfig.notches |= RSP_TCP_NOTCH_AM;
       break;
@@ -211,25 +217,30 @@ void Application::PrintUsage()
          "Options:\n"
          "\t-a listen address\n"
          "\t-p listen port (default: 1234)\n"
-         "\t-d RSP device to use (default: 1, first found)\n"
-         "\t-P Antenna Port select* (0/1/2, default: 0, Port A)\n"
-         "\t-T Bias-T enable* (default: disabled)\n"
-         "\t-R Refclk output enable* (default: disabled)\n"
-         "\t-H HDR mode enable* (requires -N and an RF frequency from 1 kHz to below 2 MHz)\n"
-         "\t-f frequency to tune to [Hz]\n"
-         "\t-s samplerate in Hz (default: 2048000 Hz)\n"
          "\t-n max number of linked list buffers to keep (default: 500)\n"
          "\t-l log file path (default: rsptcpsrv2.log)\n"
          "\t-v Verbose output (debug) enable (default: disabled)\n"
          "\t-E RSP extended mode enable (default: rtl_tcp compatible mode)\n"
-         "\t-N Use the new NetworkServer implementation (migration switch)\n"
-         "\t--dummy-receiver Use synthetic IQ samples (implies -N)\n"
+         "\t-N Use the NetworkServer implementation (default; compatibility flag)\n"
+         "\t-L, --legacy-server Use the legacy rsp_tcp.c implementation\n"
+         "\t===============================================================================\n"
+         "\t-d RSP device to use (default: 1, first found)\n"
+         "\t-P Antenna Port select* (0/1/2, default: 0, Port A)\n"
+         "\t-T Bias-T enable* (default: disabled)\n"
+         "\t-R Refclk output enable* (default: disabled)\n"
+         "\t-H HDR mode enable* (NetworkServer only; RF frequency 1 kHz to below 2 MHz)\n"
+         "\t-f frequency to tune to [Hz]\n"
+         "\t-s samplerate in Hz (default: 2000000 Hz)\n"
+         "\t===============================================================================\n"
          "\t-A AM notch enable (default: disabled)\n"
          "\t-B Broadcast notch enable (default: disabled)\n"
          "\t-D DAB notch enable (default: disabled)\n"
          "\t-F RF notch enable (default: disabled)\n"
          "\t-b Sample bit-depth (8/16 default: 8)\n"
-         "\t-h This help\n");
+         "\t-h This help\n"
+         "\t===============================================================================\n"
+         "\t--dummy-receiver Use synthetic IQ samples (NetworkServer only)\n"
+        );
 
   mExitApp = true;
 }
@@ -277,9 +288,16 @@ int Application::run()
 
   loginfo(SERVER_NAME " version %s\n\n", SERVER_VERSION);
 
+  if (mAppConfig.useDummyReceiver && !mAppConfig.useNetworkServer)
+  {
+    logerr("[RSP] --dummy-receiver cannot be used with --legacy-server");
+    Logger::instance().shutdown();
+    return 1;
+  }
+
   if (mRcvInitialConfig.hdrEnabled && !mAppConfig.useNetworkServer)
   {
-    logerr("[RSP] HDR startup option requires the NetworkServer path (-N)");
+    logerr("[RSP] HDR startup option requires the NetworkServer path");
     Logger::instance().shutdown();
     return 1;
   }
@@ -312,10 +330,31 @@ int Application::run()
       }
       else
       {
-        receiver.reset(
-            new RSPDXR2Receiver(static_cast<std::uint32_t>(mAppConfig.device)));
+        const std::uint32_t deviceIndex =
+            static_cast<std::uint32_t>(mAppConfig.device);
+        const ReceiverDiscovery::Selection selection =
+            ReceiverDiscovery::discover(deviceIndex);
+        switch (selection.hardwareVersion)
+        {
+        case SDRPLAY_RSP1_ID:
+          receiver.reset(new RSP1Receiver(selection.modelIndex));
+          loginfo("[SYS] Using RSP1 receiver");
+          break;
+        case SDRPLAY_RSP2_ID:
+          receiver.reset(new RSP2Receiver(selection.modelIndex));
+          loginfo("[SYS] Using RSP2 receiver");
+          break;
+        case SDRPLAY_RSPdxR2_ID:
+          receiver.reset(new RSPDXR2Receiver(selection.modelIndex));
+          loginfo("[SYS] Using RSPdx-R2 receiver");
+          break;
+        default:
+          throw std::runtime_error(
+              "The selected SDRplay device model is not supported by the "
+              "NetworkServer receiver");
+        }
+        receiver->open();
       }
-      receiver->open();
       receiver->setReferenceOutput(mRcvInitialConfig.referenceOutputEnabled);
       const auto shutdownRequested = [] { return gShutdownSignal != 0; };
       ClientSession clientSession(*receiver, receiverConfig, sampleQueue,

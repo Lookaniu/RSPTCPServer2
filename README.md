@@ -80,7 +80,12 @@ Start the server with defaults:
 
 By default, the server listens on `127.0.0.1:1234`, uses the first detected
 device, tunes to 100 MHz, requests a 2 MHz sample rate, and streams 8-bit I/Q
-samples. The receiver starts at the lowest gain-table setting (index 0).
+samples using the new `NetworkServer` implementation. The receiver starts at
+the lowest gain-table setting (index 0). For NetworkServer, `-d` selects a
+device from SDRplay's available-device list, and the server chooses the
+receiver implementation from that device's reported model (currently RSP2 and
+RSPdx-R2). Use `--legacy-server` to select the legacy `rsp_tcp.c`
+implementation.
 
 Example: listen on all IPv4 interfaces, use device 1, and enable RSP extended
 mode:
@@ -104,14 +109,15 @@ mode:
 | `-P INPUT` | Initial antenna input: `0` (A), `1` (B), or `2` (Hi-Z) |
 | `-T` | Enable Bias-T at startup |
 | `-R` | Enable reference-clock output at startup |
-| `-H` | Enable HDR mode at startup (requires `-N`; RF frequency must be at least 1 kHz and below 2 MHz; supported on RSPdx/RSPdx-R2) |
+| `-H` | Enable HDR mode at startup (NetworkServer only; RF frequency must be at least 1 kHz and below 2 MHz; supported on RSPdx/RSPdx-R2) |
 | `-A` | Enable AM notch at startup |
 | `-B` | Enable broadcast notch at startup |
 | `-D` | Enable DAB notch at startup |
 | `-F` | Enable RF notch at startup |
 | `-E` | Enable RSP extended mode (default: `rtl_tcp` compatibility mode) |
-| `-N` | Use the new `NetworkServer` implementation (legacy `rsp_tcp_server_run` is the default) |
-| `--dummy-receiver` | Use synthetic I/Q samples for network/protocol testing (implies `-N`; no SDRplay device required) |
+| `-N` | Select the `NetworkServer` implementation (default; retained as an explicit compatibility flag) |
+| `-L`, `--legacy-server` | Select the legacy `rsp_tcp.c` implementation |
+| `--dummy-receiver` | Use synthetic I/Q samples for network/protocol testing (NetworkServer only; no SDRplay device required) |
 | `-v` | Enable verbose/debug output |
 | `-h` | Display command-line help |
 
