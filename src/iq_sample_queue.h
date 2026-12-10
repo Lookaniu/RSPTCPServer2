@@ -9,7 +9,15 @@
 #include <cstdint>
 #include <deque>
 #include <mutex>
+#include <optional>
 #include <vector>
+
+struct IQSampleBatch
+{
+  std::vector<std::uint8_t> payload;
+  std::uint32_t sequence = 0;
+  std::optional<std::int32_t> systemGainTenthsDb;
+};
 
 class IQSampleQueue
 {
@@ -17,10 +25,12 @@ public:
   explicit IQSampleQueue(RspSampleFormat format);
 
   void reset();
+  void enterFramedMode();
   void close();
   void push(const short *iSamples, const short *qSamples,
-            unsigned int sampleCount) noexcept;
-  bool pop(std::vector<std::uint8_t> &packet,
+            unsigned int sampleCount,
+            std::optional<std::int32_t> systemGainTenthsDb = std::nullopt) noexcept;
+  bool pop(IQSampleBatch &batch,
            std::chrono::milliseconds timeout);
 
   static void sampleCallback(const short *iSamples, const short *qSamples,
@@ -30,9 +40,11 @@ private:
   RspSampleFormat mFormat;
   std::mutex mMutex;
   std::condition_variable mReady;
-  std::deque<std::vector<std::uint8_t>> mPackets;
+  std::deque<IQSampleBatch> mPackets;
   std::atomic<bool> mFailed{false};
   bool mClosed = false;
+  bool mFramedMode = false;
+  std::uint32_t mNextSequence = 0;
 };
 
 #endif

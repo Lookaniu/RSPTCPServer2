@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cmath>
 #include <complex>
+#include <condition_variable>
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
@@ -22,12 +23,14 @@
 #include <optional>
 #include <poll.h>
 #include <portaudio.h>
+#include "rsp_frame_protocol.h"
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <sys/socket.h>
 #include <thread>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 constexpr std::size_t kDongleInfoSize = 12;
@@ -70,6 +73,7 @@ constexpr std::uint32_t kCapabilityDabNotch = 1U << 4;
 constexpr std::uint32_t kCapabilityAmNotch = 1U << 5;
 constexpr std::uint32_t kCapabilityRfNotch = 1U << 6;
 constexpr std::uint32_t kCapabilityAgc = 1U << 7;
+constexpr std::uint32_t kCapabilityFramedFeedback = 1U << 8;
 constexpr short kColorHeader = 1;
 constexpr short kColorInfo = 2;
 constexpr short kColorValue = 3;
@@ -118,6 +122,7 @@ struct ServerInfo
   std::uint32_t gainCount = 0;
   std::uint32_t version = 0;
   std::uint32_t capabilities = 0;
+  bool framedFeedback = false;
   std::uint32_t hardwareVersion = 0;
   std::uint32_t sampleFormat = 0;
   std::uint8_t antennaCount = 0;
@@ -501,6 +506,8 @@ ServerInfo readServerInfo(int socket, std::vector<std::uint8_t> &iqPrefix,
 
   info.version = readNetworkU32(capabilities + 4);
   info.capabilities = readNetworkU32(capabilities + 8);
+  info.framedFeedback =
+      (info.capabilities & kCapabilityFramedFeedback) != 0;
   info.hardwareVersion = readNetworkU32(capabilities + 16);
   info.sampleFormat = readNetworkU32(capabilities + 20);
   info.antennaCount = capabilities[24];
@@ -567,6 +574,221 @@ void sendCommand(int socket, std::uint8_t opcode, std::uint32_t parameter)
   std::memcpy(frame + 1, &networkParameter, sizeof(networkParameter));
   sendAll(socket, frame, sizeof(frame));
 }
+
+struct CommandAcknowledgement
+{
+  std::uint32_t requestId = 0;
+  std::uint8_t opcode = 0;
+  std::uint8_t status = 0;
+  std::uint32_t resultCode = 0;
+  std::uint32_t detail = 0;
+};
+
+class CommandTransport
+{
+public:
+  CommandTransport(int socket, bool framed) : mSocket(socket), mFramed(framed) {}
+
+  bool usesFraming() const { return mFramed; }
+
+  void requestFramedMode()
+  {
+    if (!mFramed)
+    {
+      return;
+    }
+    ::sendCommand(mSocket, 0x28, 1);
+  }
+
+  void waitForModeReady()
+  {
+    if (!mFramed)
+    {
+      return;
+    }
+    std::unique_lock<std::mutex> lock(mMutex);
+    if (!mChanged.wait_for(lock, std::chrono::seconds(10), [this]
+                           { return mModeReady || mFailed; }))
+    {
+      throw std::runtime_error("Timed out waiting for framed-mode acknowledgement");
+    }
+    if (mFailed)
+    {
+      throw std::runtime_error(mFailure);
+    }
+  }
+
+  void modeReadyReceived()
+  {
+    std::lock_guard<std::mutex> lock(mMutex);
+    if (!mFramed || mModeReady)
+    {
+      throw std::runtime_error("Unexpected MODE_READY frame");
+    }
+    mModeReady = true;
+    mChanged.notify_all();
+  }
+
+  void acknowledge(const rspframe::Frame &frame)
+  {
+    if (frame.payload.size() != 16 || frame.payload[6] != 0 ||
+        frame.payload[7] != 0)
+    {
+      throw std::runtime_error("Malformed command acknowledgement payload");
+    }
+    std::lock_guard<std::mutex> lock(mMutex);
+    if (!mWaitingForAck || frame.sequence != mExpectedAckSequence++)
+    {
+      throw std::runtime_error("Unexpected command acknowledgement sequence");
+    }
+    CommandAcknowledgement acknowledgement;
+    acknowledgement.requestId = rspframe::readU32(frame.payload.data());
+    acknowledgement.opcode = frame.payload[4];
+    acknowledgement.status = frame.payload[5];
+    acknowledgement.resultCode = rspframe::readU32(frame.payload.data() + 8);
+    acknowledgement.detail = rspframe::readU32(frame.payload.data() + 12);
+    if (acknowledgement.requestId != mPendingRequestId ||
+        acknowledgement.opcode != mPendingOpcode ||
+        acknowledgement.status > 2)
+    {
+      throw std::runtime_error("Command acknowledgement does not match request");
+    }
+    mAcknowledgement = acknowledgement;
+    mChanged.notify_all();
+  }
+
+  std::optional<CommandAcknowledgement> sendCommand(
+      std::uint8_t opcode, std::uint32_t parameter)
+  {
+    if (!mFramed)
+    {
+      ::sendCommand(mSocket, opcode, parameter);
+      return std::nullopt;
+    }
+
+    rspframe::Frame frame;
+    std::uint32_t requestId = 0;
+    frame.type = rspframe::kCommand;
+    {
+      std::lock_guard<std::mutex> lock(mMutex);
+      if (!mModeReady || mFailed)
+      {
+        throw std::runtime_error(
+            mFailed ? mFailure : "Framed mode is not ready");
+      }
+      if (mWaitingForAck || mNextRequestId == 0)
+      {
+        throw std::runtime_error(
+            "Cannot send command while another acknowledgement is pending");
+      }
+      requestId = mNextRequestId++;
+      mPendingRequestId = requestId;
+      mPendingOpcode = opcode;
+      mWaitingForAck = true;
+      mAcknowledgement.reset();
+      frame.sequence = mNextCommandSequence++;
+    }
+    frame.payload.resize(9);
+    rspframe::writeU32(frame.payload.data(), requestId);
+    frame.payload[4] = opcode;
+    rspframe::writeU32(frame.payload.data() + 5, parameter);
+
+    try
+    {
+      const auto bytes = rspframe::encode(frame);
+      sendAll(mSocket, bytes.data(), bytes.size());
+    }
+    catch (...)
+    {
+      std::lock_guard<std::mutex> lock(mMutex);
+      mWaitingForAck = false;
+      throw;
+    }
+
+    std::unique_lock<std::mutex> lock(mMutex);
+    if (!mChanged.wait_for(lock, std::chrono::seconds(5), [this]
+                           { return mAcknowledgement.has_value() || mFailed; }))
+    {
+      mWaitingForAck = false;
+      throw std::runtime_error("Timed out waiting for command acknowledgement");
+    }
+    if (mFailed)
+    {
+      mWaitingForAck = false;
+      throw std::runtime_error(mFailure);
+    }
+    mWaitingForAck = false;
+    return std::exchange(mAcknowledgement, std::nullopt);
+  }
+
+  void fail(const std::string &message)
+  {
+    std::lock_guard<std::mutex> lock(mMutex);
+    mFailed = true;
+    mFailure = message;
+    mChanged.notify_all();
+  }
+
+private:
+  int mSocket;
+  bool mFramed;
+  std::mutex mMutex;
+  std::condition_variable mChanged;
+  bool mModeReady = false;
+  bool mFailed = false;
+  bool mWaitingForAck = false;
+  std::string mFailure;
+  std::uint32_t mNextRequestId = 1;
+  std::uint32_t mNextCommandSequence = 0;
+  std::uint32_t mExpectedAckSequence = 0;
+  std::uint32_t mPendingRequestId = 0;
+  std::uint8_t mPendingOpcode = 0;
+  std::optional<CommandAcknowledgement> mAcknowledgement;
+};
+
+class SystemGainState
+{
+public:
+  struct Snapshot
+  {
+    std::optional<std::int32_t> gainTenthsDb;
+    std::uint64_t droppedIqBatches = 0;
+  };
+
+  void update(std::optional<std::int32_t> value, std::uint32_t sequence)
+  {
+    std::lock_guard<std::mutex> lock(mMutex);
+    mValue = value;
+    if (mHaveSequence)
+    {
+      const std::uint32_t missing = sequence - mExpectedSequence;
+      if (sequence != mExpectedSequence && missing >= 0x80000000U)
+      {
+        throw std::runtime_error("IQ frame sequence moved backwards");
+      }
+      mDroppedIqBatches += missing;
+    }
+    else
+    {
+      mDroppedIqBatches += sequence;
+      mHaveSequence = true;
+    }
+    mExpectedSequence = sequence + 1;
+  }
+
+  Snapshot get() const
+  {
+    std::lock_guard<std::mutex> lock(mMutex);
+    return {mValue, mDroppedIqBatches};
+  }
+
+private:
+  mutable std::mutex mMutex;
+  std::optional<std::int32_t> mValue;
+  std::uint32_t mExpectedSequence = 0;
+  std::uint64_t mDroppedIqBatches = 0;
+  bool mHaveSequence = false;
+};
 
 class AudioSampleQueue
 {
@@ -982,10 +1204,132 @@ private:
 void receiveStream(int socket, SpectrumBuffer &spectrum,
                    AmDemodulator &amDemodulator,
                    std::atomic<bool> &running, std::mutex &errorMutex,
-                   std::string &error)
+                   std::string &error, const ServerInfo &info,
+                   CommandTransport &commands, SystemGainState &systemGain)
 {
   std::array<std::uint8_t, 8192> buffer{};
   auto lastReceive = std::chrono::steady_clock::now();
+  std::vector<std::uint8_t> transitionBuffer;
+  rspframe::Parser frameParser;
+  bool framedMode = !info.framedFeedback;
+
+  auto processFrame = [&](const rspframe::Frame &frame)
+  {
+    if (frame.type == rspframe::kIqData)
+    {
+      std::optional<std::int32_t> gain;
+      bool gainFound = false;
+      for (const rspframe::Tlv &extension : frame.extensions)
+      {
+        if (extension.type != rspframe::kSystemGainTlv)
+        {
+          continue;
+        }
+        if (gainFound || extension.value.size() != 4)
+        {
+          throw std::runtime_error("Malformed SYSTEM_GAIN frame metadata");
+        }
+        const std::uint32_t encoded = rspframe::readU32(extension.value.data());
+        std::int64_t signedValue = encoded;
+        if ((encoded & 0x80000000U) != 0)
+        {
+          signedValue -= (1LL << 32);
+        }
+        gain = static_cast<std::int32_t>(signedValue);
+        gainFound = true;
+      }
+      systemGain.update(gain, frame.sequence);
+      spectrum.consume(frame.payload.data(), frame.payload.size(),
+                       amDemodulator);
+    }
+    else if (frame.type == rspframe::kCommandAck)
+    {
+      commands.acknowledge(frame);
+    }
+    else if (frame.type == rspframe::kModeReady)
+    {
+      throw std::runtime_error("Unexpected duplicate MODE_READY frame");
+    }
+  };
+
+  auto processFramedBytes = [&](const std::uint8_t *data, std::size_t length)
+  {
+    frameParser.append(data, length);
+    rspframe::Frame frame;
+    while (frameParser.next(frame))
+    {
+      processFrame(frame);
+    }
+  };
+
+  auto consumeTransitionBytes = [&](const std::uint8_t *data,
+                                    std::size_t length)
+  {
+    transitionBuffer.insert(transitionBuffer.end(), data, data + length);
+    constexpr std::array<std::uint8_t, 8> marker{
+        'R', 'S', 'P', 'F', 'R', 'A', 'M', 'E'};
+    while (!framedMode)
+    {
+      const auto markerAt =
+          std::search(transitionBuffer.begin(), transitionBuffer.end(),
+                      marker.begin(), marker.end());
+      if (markerAt == transitionBuffer.end())
+      {
+        const std::size_t keep = std::min(marker.size() - 1,
+                                          transitionBuffer.size());
+        const std::size_t commit = transitionBuffer.size() - keep;
+        if (commit != 0)
+        {
+          spectrum.consume(transitionBuffer.data(), commit, amDemodulator);
+          transitionBuffer.erase(
+              transitionBuffer.begin(),
+              transitionBuffer.begin() + static_cast<std::ptrdiff_t>(commit));
+        }
+        return;
+      }
+      if (markerAt != transitionBuffer.begin())
+      {
+        const std::size_t rawLength = static_cast<std::size_t>(
+            std::distance(transitionBuffer.begin(), markerAt));
+        spectrum.consume(transitionBuffer.data(), rawLength, amDemodulator);
+        transitionBuffer.erase(
+            transitionBuffer.begin(),
+            transitionBuffer.begin() + static_cast<std::ptrdiff_t>(rawLength));
+      }
+
+      rspframe::Frame candidate;
+      std::size_t candidateLength = 0;
+      const rspframe::ProbeStatus probe = rspframe::tryDecode(
+          transitionBuffer.data(), transitionBuffer.size(), candidate,
+          candidateLength);
+      if (probe == rspframe::ProbeStatus::NeedMore)
+      {
+        return;
+      }
+      if (probe == rspframe::ProbeStatus::Complete &&
+          candidate.type == rspframe::kModeReady &&
+          candidate.sequence == 0 && candidate.payload.empty())
+      {
+        transitionBuffer.erase(
+            transitionBuffer.begin(),
+            transitionBuffer.begin() +
+                static_cast<std::ptrdiff_t>(candidateLength));
+        framedMode = true;
+        commands.modeReadyReceived();
+        if (!transitionBuffer.empty())
+        {
+          processFramedBytes(transitionBuffer.data(),
+                             transitionBuffer.size());
+          transitionBuffer.clear();
+        }
+        return;
+      }
+
+      spectrum.consume(transitionBuffer.data(), 1, amDemodulator);
+      transitionBuffer.erase(transitionBuffer.begin());
+    }
+  };
+
   try
   {
     while (running.load())
@@ -1040,8 +1384,20 @@ void receiveStream(int socket, SpectrumBuffer &spectrum,
                                  std::strerror(errno));
       }
       lastReceive = std::chrono::steady_clock::now();
-      spectrum.consume(buffer.data(), static_cast<std::size_t>(received),
-                       amDemodulator);
+      if (info.framedFeedback && !framedMode)
+      {
+        consumeTransitionBytes(buffer.data(),
+                               static_cast<std::size_t>(received));
+      }
+      else if (framedMode && info.framedFeedback)
+      {
+        processFramedBytes(buffer.data(), static_cast<std::size_t>(received));
+      }
+      else
+      {
+        spectrum.consume(buffer.data(), static_cast<std::size_t>(received),
+                         amDemodulator);
+      }
     }
   }
   catch (const std::exception &exception)
@@ -1051,6 +1407,7 @@ void receiveStream(int socket, SpectrumBuffer &spectrum,
       std::lock_guard<std::mutex> lock(errorMutex);
       error = exception.what();
     }
+    commands.fail(exception.what());
   }
 }
 
@@ -1060,11 +1417,13 @@ public:
   StreamWorker(int socket, SpectrumBuffer &spectrum,
                AmDemodulator &amDemodulator,
                std::atomic<bool> &running, std::mutex &errorMutex,
-               std::string &error)
+               std::string &error, const ServerInfo &info,
+               CommandTransport &commands, SystemGainState &systemGain)
       : mSocket(socket), mRunning(running),
         mThread(receiveStream, socket, std::ref(spectrum),
                 std::ref(amDemodulator), std::ref(running),
-                std::ref(errorMutex), std::ref(error))
+                std::ref(errorMutex), std::ref(error), std::cref(info),
+                std::ref(commands), std::ref(systemGain))
   {
   }
 
@@ -1146,6 +1505,8 @@ std::string capabilityNames(const ServerInfo &info)
     add("AM");
   if (info.capabilities & kCapabilityRfNotch)
     add("RF-notch");
+  if (info.framedFeedback)
+    add("Framed-ACK/IQ-metadata");
   return first ? "none" : result.str();
 }
 
@@ -1332,7 +1693,8 @@ std::string antennaName(const ServerInfo &info,
 
 void drawUi(const std::string &host, const std::string &port,
             const ServerInfo &info, const RequestedState &state,
-            SpectrumBuffer &spectrum, const std::string &message,
+            SpectrumBuffer &spectrum, SystemGainState::Snapshot systemGain,
+            const std::string &message,
             bool connected, bool amAudioEnabled,
             std::uint32_t tuneStepHz,
             std::array<double, kFftSize> &averaged, bool &hasAverage)
@@ -1496,11 +1858,33 @@ void drawUi(const std::string &host, const std::string &port,
                                           : "manual (requested)")
                : "unknown");
   colorOff(kColorInfo);
+  std::ostringstream gain;
+  if (!info.extended)
+  {
+    gain << "System gain: unsupported";
+  }
+  else if (systemGain.gainTenthsDb)
+  {
+    gain << std::fixed << std::setprecision(1)
+         << "System gain: " << *systemGain.gainTenthsDb / 10.0
+         << " dB (API-reported)";
+  }
+  else
+  {
+    gain << "System gain: unknown (API telemetry unavailable)";
+  }
+  if (info.framedFeedback)
+  {
+    gain << "   Dropped IQ batches: " << systemGain.droppedIqBatches;
+  }
+  colorOn(kColorInfo);
+  mvaddnstr(9, 0, gain.str().c_str(), columns - 1);
+  colorOff(kColorInfo);
   colorOn(kColorHeader, true);
-  mvaddnstr(9, 0, "Spectrum (relative dBFS; cyan low to red peak)",
+  mvaddnstr(10, 0, "Spectrum (relative dBFS; cyan low to red peak)",
             columns - 1);
   colorOff(kColorHeader, true);
-  drawSpectrum(11, columns, spectrum, state.sampleRateHz, averaged, hasAverage);
+  drawSpectrum(12, columns, spectrum, state.sampleRateHz, averaged, hasAverage);
   if (state.sampleRateHz)
   {
     const double halfSpan = *state.sampleRateHz / 2000000.0;
@@ -1508,17 +1892,21 @@ void drawUi(const std::string &host, const std::string &port,
     axis << std::fixed << std::setprecision(3) << -halfSpan
          << " MHz" << std::string(std::max(1, columns - 17), ' ')
          << "+" << halfSpan << " MHz";
-    mvaddnstr(13, 0, axis.str().c_str(), columns - 1);
+    mvaddnstr(14, 0, axis.str().c_str(), columns - 1);
   }
   else
   {
-    mvaddnstr(13, 0, "Frequency axis unavailable until sample rate is requested",
+    mvaddnstr(14, 0, "Frequency axis unavailable until sample rate is requested",
               columns - 1);
   }
 
   const short messageColor =
-      !connected ? kColorError
-      : message.find("Sent command") != std::string::npos ||
+      !connected || message.find("Command rejected") != std::string::npos ||
+              message.find("Command failed") != std::string::npos ||
+              message.find("Startup command") != std::string::npos
+          ? kColorError
+      : message.find("Command applied") != std::string::npos ||
+              message.find("Sent command") != std::string::npos ||
               message.find("Startup defaults") != std::string::npos
           ? kColorValue
           : kColorNotice;
@@ -1575,13 +1963,59 @@ bool askSafetyToggle(const char *label)
   return true;
 }
 
+const char *commandResultName(std::uint32_t code)
+{
+  switch (code)
+  {
+  case 0:
+    return "NONE";
+  case 1:
+    return "UNKNOWN_COMMAND";
+  case 2:
+    return "UNSUPPORTED";
+  case 3:
+    return "INVALID_PARAMETER";
+  case 4:
+    return "RECEIVER_INACTIVE";
+  case 5:
+    return "HARDWARE_ERROR";
+  case 6:
+    return "UPDATE_TIMEOUT";
+  case 7:
+    return "INTERNAL_ERROR";
+  default:
+    return "UNKNOWN_RESULT";
+  }
+}
+
+void requireApplied(
+    const std::optional<CommandAcknowledgement> &acknowledgement)
+{
+  if (!acknowledgement || acknowledgement->status == 0)
+  {
+    return;
+  }
+  std::ostringstream error;
+  error << (acknowledgement->status == 1 ? "Command rejected" :
+                                          "Command failed")
+        << " (" << commandResultName(acknowledgement->resultCode) << ')';
+  if (acknowledgement->detail != 0)
+  {
+    error << " detail=" << acknowledgement->detail;
+  }
+  throw std::runtime_error(error.str());
+}
+
 void reportSent(std::string &message, std::uint8_t opcode,
-                std::uint32_t parameter)
+                std::uint32_t parameter,
+                const std::optional<CommandAcknowledgement> &acknowledgement)
 {
   std::ostringstream result;
-  result << "Sent command 0x" << std::hex << std::setw(2) << std::setfill('0')
+  result << (acknowledgement ? "Command applied " : "Sent command ")
+         << "0x" << std::hex << std::setw(2) << std::setfill('0')
          << static_cast<unsigned int>(opcode) << " parameter 0x" << std::setw(8)
-         << parameter << std::dec << " (not acknowledged)";
+         << parameter << std::dec
+         << (acknowledgement ? " (acknowledged)" : " (not acknowledged)");
   message = result.str();
 }
 
@@ -1593,7 +2027,8 @@ std::vector<std::string> usageHelpLines()
       "use --bits 16 when the legacy server was started with 16-bit output.",
       "On connect, requests 100 MHz, 2 MS/s, automatic gain, and 0 PPM correction.",
       "Extended mode also requests gain index 0, AGC -30 dBFS, no notches, antenna A,",
-      "and Bias-T/reference/HDR off where supported. Commands are not acknowledged.",
+      "and Bias-T/reference/HDR off where supported. Framed-capable servers",
+      "acknowledge each command; legacy or older servers remain unacknowledged.",
       "",
       "LIVE KEYS",
       "  F  RF frequency in Hz, 1 kHz..2 GHz (RSP1: 10 kHz min; RTL command 0x01).",
@@ -1620,14 +2055,17 @@ std::vector<std::string> usageHelpLines()
       "  M  RTL gain mode: 0=automatic, 1=manual (0x03).",
       "",
       "PROTOCOL NOTES",
-      "  Live controls use five-byte frames: opcode + 32-bit big-endian parameter.",
+      "  Older/raw controls use five-byte frames: opcode + big-endian parameter.",
+      "  Extended servers advertising framed feedback switch to RSPFRAME records;",
+      "  each command waits for its correlated acknowledgement. IQ frames may carry",
+      "  API-reported system gain metadata; unknown measurements remain unknown.",
       "  Signed values use two's-complement encoding.",
       "  RTL legacy supports frequency, rate, gain/mode, correction, and Bias-T controls.",
       "  Antenna, notches, reference output, HDR, LNA, and IFGR require RSP extended mode.",
       "  Legacy IQ is unsigned 8-bit unless --bits 16 is supplied; this client never",
       "  consumes the 4-byte IQ prefix used to detect an absent RSP0 structure.",
-      "  Values are shown as requested: the server sends no command acknowledgements",
-      "  or current-setting readback. Unavailable controls are labelled unsupported.",
+      "  Values are shown as requested after successful acknowledgements; there is no",
+      "  current-setting readback. Unavailable controls are labelled unsupported.",
       "  Reference input is informational; this server streams only one tuner at a time.",
       "  Spectrum is a relative dBFS view, not calibrated RF power.",
       "  Color terminals use a cyan-to-red spectrum and colored status; monochrome falls back."};
@@ -1812,34 +2250,51 @@ void recordRequestedState(RequestedState &state, std::uint8_t opcode,
   }
 }
 
-void requestStartupValue(int socket, RequestedState &state,
-                         std::uint8_t opcode, std::uint32_t parameter)
+void requestStartupValue(CommandTransport &transport, RequestedState &state,
+                         std::uint8_t opcode, std::uint32_t parameter,
+                         std::string &message)
 {
-  sendCommand(socket, opcode, parameter);
+  const auto acknowledgement = transport.sendCommand(opcode, parameter);
+  if (acknowledgement && acknowledgement->status != 0)
+  {
+    std::ostringstream result;
+    result << "Startup command 0x" << std::hex << static_cast<unsigned int>(opcode)
+           << std::dec << " "
+           << (acknowledgement->status == 1 ? "rejected" : "failed")
+           << " (" << commandResultName(acknowledgement->resultCode) << ')';
+    if (acknowledgement->detail != 0)
+    {
+      result << " detail=" << acknowledgement->detail;
+    }
+    message = result.str();
+    return;
+  }
   recordRequestedState(state, opcode, parameter);
 }
 
-void applyStartupDefaults(int socket, const ServerInfo &info,
-                          RequestedState &state)
+void applyStartupDefaults(CommandTransport &transport, const ServerInfo &info,
+                          RequestedState &state, std::string &message)
 {
   if (!info.extended)
   {
-    requestStartupValue(socket, state, kSetGainMode, 0);
+    requestStartupValue(transport, state, kSetGainMode, 0, message);
     requestStartupValue(
-        socket, state, kSetFrequencyCorrection,
-        static_cast<std::uint32_t>(kDefaultFrequencyCorrectionPpm));
-    requestStartupValue(socket, state, kSetFrequency, kDefaultFrequencyHz);
-    requestStartupValue(socket, state, kSetSampleRate, kDefaultSampleRateHz);
+        transport, state, kSetFrequencyCorrection,
+        static_cast<std::uint32_t>(kDefaultFrequencyCorrectionPpm), message);
+    requestStartupValue(transport, state, kSetFrequency, kDefaultFrequencyHz,
+                        message);
+    requestStartupValue(transport, state, kSetSampleRate, kDefaultSampleRateHz,
+                        message);
     return;
   }
 
   if (supportsHdr(info))
   {
-    requestStartupValue(socket, state, kSetHdr, 0);
+    requestStartupValue(transport, state, kSetHdr, 0, message);
   }
   if (info.antennaCount > 1)
   {
-    requestStartupValue(socket, state, kSetAntenna, 0);
+    requestStartupValue(transport, state, kSetAntenna, 0, message);
   }
   else
   {
@@ -1847,30 +2302,34 @@ void applyStartupDefaults(int socket, const ServerInfo &info,
   }
   if (info.capabilities & kCapabilityBiasT)
   {
-    requestStartupValue(socket, state, kSetBiasT, 0);
+    requestStartupValue(transport, state, kSetBiasT, 0, message);
   }
   if (info.capabilities & kCapabilityReferenceOutput)
   {
-    requestStartupValue(socket, state, kSetReferenceOutput, 0);
+    requestStartupValue(transport, state, kSetReferenceOutput, 0, message);
   }
 
-  requestStartupValue(socket, state, kSetNotch, 0);
-  requestStartupValue(socket, state, kSetGainIndex, kDefaultGainIndex);
+  requestStartupValue(transport, state, kSetNotch, 0, message);
+  requestStartupValue(transport, state, kSetGainIndex, kDefaultGainIndex,
+                      message);
   if (info.capabilities & kCapabilityAgc)
   {
-    requestStartupValue(socket, state, kSetAgc, 1);
+    requestStartupValue(transport, state, kSetAgc, 1, message);
     requestStartupValue(
-        socket, state, kSetAgcSetpoint,
-        static_cast<std::uint32_t>(kDefaultAgcSetpointDbfs));
+        transport, state, kSetAgcSetpoint,
+        static_cast<std::uint32_t>(kDefaultAgcSetpointDbfs), message);
   }
   requestStartupValue(
-      socket, state, kSetFrequencyCorrection,
-      static_cast<std::uint32_t>(kDefaultFrequencyCorrectionPpm));
-  requestStartupValue(socket, state, kSetFrequency, kDefaultFrequencyHz);
-  requestStartupValue(socket, state, kSetSampleRate, kDefaultSampleRateHz);
+      transport, state, kSetFrequencyCorrection,
+      static_cast<std::uint32_t>(kDefaultFrequencyCorrectionPpm), message);
+  requestStartupValue(transport, state, kSetFrequency, kDefaultFrequencyHz,
+                      message);
+  requestStartupValue(transport, state, kSetSampleRate, kDefaultSampleRateHz,
+                      message);
 }
 
-void handleGainMenu(int socket, const ServerInfo &info, RequestedState &state,
+void handleGainMenu(CommandTransport &transport, const ServerInfo &info,
+                    RequestedState &state,
                     std::string &message)
 {
   move(LINES - 1, 0);
@@ -1964,12 +2423,14 @@ void handleGainMenu(int socket, const ServerInfo &info, RequestedState &state,
     message = "Gain menu cancelled";
     return;
   }
-  sendCommand(socket, opcode, parameter);
+  const auto acknowledgement = transport.sendCommand(opcode, parameter);
+  requireApplied(acknowledgement);
   recordRequestedState(state, opcode, parameter);
-  reportSent(message, opcode, parameter);
+  reportSent(message, opcode, parameter, acknowledgement);
 }
 
-void handleCommand(int key, int socket, const ServerInfo &info,
+void handleCommand(int key, CommandTransport &transport,
+                   const ServerInfo &info,
                    RequestedState &state, std::string &message)
 {
   std::uint8_t opcode = 0;
@@ -2008,7 +2469,7 @@ void handleCommand(int key, int socket, const ServerInfo &info,
     break;
   case 'g':
   case 'G':
-    handleGainMenu(socket, info, state, message);
+    handleGainMenu(transport, info, state, message);
     return;
   case 'a':
   case 'A':
@@ -2050,8 +2511,10 @@ void handleCommand(int key, int socket, const ServerInfo &info,
         "Notch mask (0..15 or 0x0..0xf; AM=1, Broadcast=2, DAB=4, RF=8): ",
         "notch mask", 0, 15, 0));
     opcode = kSetNotch;
-    if (parameter & (1U << 1))
+    if ((parameter & (1U << 1)) &&
+        (info.model == "RSP2" || info.model == "RSP2/RSP2pro"))
     {
+      parameter &= ~(1U << 1);
       parameter |= (1U << 3);
     }
     break;
@@ -2121,9 +2584,10 @@ void handleCommand(int key, int socket, const ServerInfo &info,
   default:
     return;
   }
-  sendCommand(socket, opcode, parameter);
+  const auto acknowledgement = transport.sendCommand(opcode, parameter);
+  requireApplied(acknowledgement);
   recordRequestedState(state, opcode, parameter);
-  reportSent(message, opcode, parameter);
+  reportSent(message, opcode, parameter, acknowledgement);
 }
 
 ProgramOptions parseProgramOptions(int argc, char **argv)
@@ -2224,18 +2688,25 @@ int main(int argc, char **argv)
     std::atomic<bool> running{true};
     std::mutex errorMutex;
     std::string streamError;
+    CommandTransport commands(socket.get(), info.framedFeedback);
+    SystemGainState systemGain;
     StreamWorker receiver(socket.get(), spectrum, amDemodulator, running,
-                          errorMutex, streamError);
+                          errorMutex, streamError, info, commands, systemGain);
+    commands.requestFramedMode();
+    commands.waitForModeReady();
 
     RequestedState state;
-    applyStartupDefaults(socket.get(), info, state);
+    std::string message =
+        info.framedFeedback
+            ? "Framed mode ready; startup defaults will be acknowledged"
+        : info.extended
+            ? "Startup defaults requested; commands are not acknowledged"
+            : "Startup defaults requested in RTL legacy mode; no acknowledgements";
+    applyStartupDefaults(commands, info, state, message);
     if (state.sampleRateHz)
     {
       amDemodulator.setInputRate(*state.sampleRateHz);
     }
-    std::string message = info.extended
-                              ? "Startup defaults requested; commands are not acknowledged"
-                              : "Startup defaults requested in RTL legacy mode; no acknowledgements";
     std::uint32_t tuneStepHz = 1000;
     bool amAudioEnabled = false;
     std::array<double, kFftSize> averaged{};
@@ -2252,14 +2723,16 @@ int main(int argc, char **argv)
             message = streamError.empty() ? "Stream stopped" : streamError;
           }
           message += "  Press any key to exit";
-          drawUi(options.host, options.port, info, state, spectrum, message,
-                 false, amAudioEnabled, tuneStepHz, averaged, hasAverage);
+          drawUi(options.host, options.port, info, state, spectrum,
+                 systemGain.get(), message, false, amAudioEnabled, tuneStepHz,
+                 averaged, hasAverage);
           ::timeout(-1);
           ::getch();
           break;
         }
-        drawUi(options.host, options.port, info, state, spectrum, message, true,
-               amAudioEnabled, tuneStepHz, averaged, hasAverage);
+        drawUi(options.host, options.port, info, state, spectrum,
+               systemGain.get(), message, true, amAudioEnabled, tuneStepHz,
+               averaged, hasAverage);
 
         const int key = ::getch();
         if (key == ERR)
@@ -2315,12 +2788,13 @@ int main(int argc, char **argv)
           }
           try
           {
-            sendCommand(socket.get(), kSetFrequency,
-                        static_cast<std::uint32_t>(adjusted));
+            const auto acknowledgement = commands.sendCommand(
+                kSetFrequency, static_cast<std::uint32_t>(adjusted));
+            requireApplied(acknowledgement);
             recordRequestedState(state, kSetFrequency,
                                  static_cast<std::uint32_t>(adjusted));
             reportSent(message, kSetFrequency,
-                       static_cast<std::uint32_t>(adjusted));
+                       static_cast<std::uint32_t>(adjusted), acknowledgement);
           }
           catch (const std::exception &error)
           {
@@ -2361,7 +2835,7 @@ int main(int argc, char **argv)
         }
         try
         {
-          handleCommand(key, socket.get(), info, state, message);
+          handleCommand(key, commands, info, state, message);
           if (state.sampleRateHz)
           {
             amDemodulator.setInputRate(*state.sampleRateHz);

@@ -4,6 +4,7 @@
 #include "rsp_api_guard.h"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 
 
@@ -96,6 +97,10 @@ public:
                                  void *context) = 0;
 
   virtual RspDeviceInfo deviceInfo() const = 0;
+  virtual std::optional<std::int32_t> systemGainTenthsDb() const noexcept
+  {
+    return std::nullopt;
+  }
 
   virtual SampleRateSettings sampleRateSettings(std::uint32_t sampleRateHz) = 0;
   virtual void validateNotches(std::uint32_t notches) = 0;

@@ -14,6 +14,20 @@ void IQSampleQueue::reset()
   mPackets.clear();
   mClosed = false;
   mFailed.store(false);
+  mFramedMode = false;
+  mNextSequence = 0;
+}
+
+void IQSampleQueue::enterFramedMode()
+{
+  std::lock_guard<std::mutex> lock(mMutex);
+  if (mClosed)
+  {
+    throw std::runtime_error("Cannot enable framing on a closed IQ queue");
+  }
+  mPackets.clear();
+  mFramedMode = true;
+  mNextSequence = 0;
 }
 
 void IQSampleQueue::close()
@@ -27,7 +41,8 @@ void IQSampleQueue::close()
 }
 
 void IQSampleQueue::push(const short *iSamples, const short *qSamples,
-                         unsigned int sampleCount) noexcept
+                         unsigned int sampleCount,
+                         std::optional<std::int32_t> systemGainTenthsDb) noexcept
 {
   try
   {
@@ -40,16 +55,17 @@ void IQSampleQueue::push(const short *iSamples, const short *qSamples,
 
     const std::size_t bytesPerComplexSample =
         mFormat == RspSampleFormat::Unsigned8 ? 2 : 4;
-    std::vector<std::uint8_t> packet(static_cast<std::size_t>(sampleCount) *
-                                     bytesPerComplexSample);
+    IQSampleBatch batch;
+    batch.payload.resize(static_cast<std::size_t>(sampleCount) *
+                         bytesPerComplexSample);
 
     if (mFormat == RspSampleFormat::Unsigned8)
     {
       for (unsigned int i = 0; i < sampleCount; ++i)
       {
-        packet[2 * i] = static_cast<std::uint8_t>(
+        batch.payload[2 * i] = static_cast<std::uint8_t>(
             ((static_cast<int>(iSamples[i]) * 4) >> 8) + 128);
-        packet[2 * i + 1] = static_cast<std::uint8_t>(
+        batch.payload[2 * i + 1] = static_cast<std::uint8_t>(
             ((static_cast<int>(qSamples[i]) * 4) >> 8) + 128);
       }
     }
@@ -57,8 +73,8 @@ void IQSampleQueue::push(const short *iSamples, const short *qSamples,
     {
       for (unsigned int i = 0; i < sampleCount; ++i)
       {
-        std::memcpy(packet.data() + 4 * i, &iSamples[i], sizeof(short));
-        std::memcpy(packet.data() + 4 * i + sizeof(short), &qSamples[i],
+        std::memcpy(batch.payload.data() + 4 * i, &iSamples[i], sizeof(short));
+        std::memcpy(batch.payload.data() + 4 * i + sizeof(short), &qSamples[i],
                     sizeof(short));
       }
     }
@@ -69,11 +85,16 @@ void IQSampleQueue::push(const short *iSamples, const short *qSamples,
       {
         return;
       }
+      if (mFramedMode)
+      {
+        batch.sequence = mNextSequence++;
+        batch.systemGainTenthsDb = systemGainTenthsDb;
+      }
       if (mPackets.size() == kMaxQueuedSampleBuffers)
       {
         mPackets.pop_front();
       }
-      mPackets.push_back(std::move(packet));
+      mPackets.push_back(std::move(batch));
     }
     mReady.notify_one();
   }
@@ -84,7 +105,7 @@ void IQSampleQueue::push(const short *iSamples, const short *qSamples,
   }
 }
 
-bool IQSampleQueue::pop(std::vector<std::uint8_t> &packet,
+bool IQSampleQueue::pop(IQSampleBatch &batch,
                         std::chrono::milliseconds timeout)
 {
   std::unique_lock<std::mutex> lock(mMutex);
@@ -100,7 +121,7 @@ bool IQSampleQueue::pop(std::vector<std::uint8_t> &packet,
   {
     return false;
   }
-  packet = std::move(mPackets.front());
+  batch = std::move(mPackets.front());
   mPackets.pop_front();
   return true;
 }

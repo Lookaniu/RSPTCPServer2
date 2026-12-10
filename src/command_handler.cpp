@@ -13,6 +13,23 @@ namespace
 {
   constexpr std::uint32_t kGainIndexCount = 29;
 
+  class CommandFailure : public std::runtime_error
+  {
+  public:
+    CommandFailure(CommandStatus status, CommandResultCode code,
+                   const char *message)
+        : std::runtime_error(message), mStatus(status), mCode(code)
+    {
+    }
+
+    CommandStatus status() const { return mStatus; }
+    CommandResultCode code() const { return mCode; }
+
+  private:
+    CommandStatus mStatus;
+    CommandResultCode mCode;
+  };
+
   std::int32_t signedParameter(std::uint32_t parameter)
   {
     std::int32_t value;
@@ -62,15 +79,48 @@ void CommandHandler::process(const std::uint8_t *data, std::size_t length)
     const std::uint8_t command = mCommandBuffer[0];
     mBufferedBytes = 0;
 
-    try
-    {
-      dispatch(command, parameter);
-    }
-    catch (const std::exception &error)
-    {
-      logerr("[IN] Command 0x%02x failed: %s",
-             static_cast<unsigned int>(command), error.what());
-    }
+    execute(command, parameter);
+  }
+}
+
+CommandResult CommandHandler::execute(std::uint8_t command,
+                                      std::uint32_t parameter)
+{
+  try
+  {
+    dispatch(command, parameter);
+    return {};
+  }
+  catch (const CommandFailure &error)
+  {
+    logerr("[IN] Command 0x%02x rejected: %s",
+           static_cast<unsigned int>(command), error.what());
+    return {error.status(), error.code(), 0};
+  }
+  catch (const std::invalid_argument &error)
+  {
+    logerr("[IN] Command 0x%02x rejected: %s",
+           static_cast<unsigned int>(command), error.what());
+    return {CommandStatus::Rejected, CommandResultCode::InvalidParameter, 0};
+  }
+  catch (const RSPApiError &error)
+  {
+    logerr("[IN] Command 0x%02x failed: %s",
+           static_cast<unsigned int>(command), error.what());
+    return {CommandStatus::Failed, CommandResultCode::HardwareError,
+            static_cast<std::uint32_t>(error.code())};
+  }
+  catch (const std::exception &error)
+  {
+    logerr("[IN] Command 0x%02x failed: %s",
+           static_cast<unsigned int>(command), error.what());
+    return {CommandStatus::Failed, CommandResultCode::HardwareError, 0};
+  }
+  catch (...)
+  {
+    logerr("[IN] Command 0x%02x failed with an unknown exception",
+           static_cast<unsigned int>(command));
+    return {CommandStatus::Failed, CommandResultCode::InternalError, 0};
   }
 }
 
@@ -115,17 +165,15 @@ void CommandHandler::dispatch(std::uint8_t command, std::uint32_t parameter)
     return;
   }
   case 0x06:
-    loginfo("[IN] IF stage command ignored");
-    return;
   case 0x07:
   case 0x08:
   case 0x09:
   case 0x0a:
   case 0x0b:
   case 0x0c:
-    loginfo("[IN] Unsupported RTL-TCP command 0x%02x ignored",
-            static_cast<unsigned int>(command));
-    return;
+    throw CommandFailure(CommandStatus::Rejected,
+                         CommandResultCode::Unsupported,
+                         "Unsupported RTL-TCP command");
   case 0x0d:
     if (parameter >= kGainIndexCount)
     {
@@ -137,6 +185,12 @@ void CommandHandler::dispatch(std::uint8_t command, std::uint32_t parameter)
     return;
   case 0x0e:
   {
+    if ((mReceiver.deviceInfo().capabilities & RSP_CAPABILITY_BIAS_T) == 0)
+    {
+      throw CommandFailure(CommandStatus::Rejected,
+                           CommandResultCode::Unsupported,
+                           "Bias-T is not supported by this receiver");
+    }
     const bool enabled = booleanParameter(parameter);
     mReceiver.setBiasT(enabled);
     mConfig.biasTEnabled = enabled;
@@ -149,21 +203,40 @@ void CommandHandler::dispatch(std::uint8_t command, std::uint32_t parameter)
 
   if (command < RSP_TCP_COMMAND_BASE)
   {
-    logerr("[IN] Unknown RTL-TCP command: 0x%02x",
-           static_cast<unsigned int>(command));
-    return;
+    throw CommandFailure(CommandStatus::Rejected,
+                         CommandResultCode::UnknownCommand,
+                         "Unknown RTL-TCP command");
   }
   if (!mExtendedMode)
   {
-    loginfo("[IN] Extended command 0x%02x ignored outside extended mode",
-            static_cast<unsigned int>(command));
-    return;
+    throw CommandFailure(CommandStatus::Rejected,
+                         CommandResultCode::Unsupported,
+                         "Extended command outside extended mode");
   }
 
   switch (command)
   {
   case RSP_TCP_COMMAND_SET_ANTENNA:
   {
+    const RspDeviceInfo deviceInfo = mReceiver.deviceInfo();
+    if (parameter > RSP_TCP_ANTENNA_INPUT_HIZ)
+    {
+      throw std::invalid_argument("Invalid antenna input");
+    }
+    if (parameter >= deviceInfo.antennaInputCount)
+    {
+      throw CommandFailure(CommandStatus::Rejected,
+                           CommandResultCode::Unsupported,
+                           "Antenna input is not available on this receiver");
+    }
+    if (parameter == RSP_TCP_ANTENNA_INPUT_HIZ &&
+        deviceInfo.thirdAntennaFreqLimitHz > 0 &&
+        mConfig.frequencyHz >= static_cast<std::uint32_t>(
+                                  deviceInfo.thirdAntennaFreqLimitHz))
+    {
+      throw std::invalid_argument(
+          "Third antenna input is outside its supported frequency range");
+    }
     RspAntennaPort antenna;
     switch (parameter)
     {
@@ -202,8 +275,8 @@ void CommandHandler::dispatch(std::uint8_t command, std::uint32_t parameter)
   {
     if (mConfig.gain.agcEnabled)
     {
-      loginfo("[IN] IF gain reduction ignored while AGC is enabled");
-      return;
+      throw std::invalid_argument(
+          "IF gain reduction cannot be set while AGC is enabled");
     }
     RspGainSettings gain = mConfig.gain;
     gain.ifGainReductionDb = signedParameter(parameter);
@@ -231,13 +304,52 @@ void CommandHandler::dispatch(std::uint8_t command, std::uint32_t parameter)
     return;
   }
   case RSP_TCP_COMMAND_SET_NOTCH:
+  {
+    constexpr std::uint32_t knownNotches =
+        RSP_TCP_NOTCH_AM | RSP_TCP_NOTCH_BROADCAST | RSP_TCP_NOTCH_DAB |
+        RSP_TCP_NOTCH_RF;
+    if (parameter & ~knownNotches)
+    {
+      throw std::invalid_argument("Notch mask contains unknown bits");
+    }
+    const std::uint32_t capabilities = mReceiver.deviceInfo().capabilities;
+    std::uint32_t supportedNotches = 0;
+    if (capabilities & RSP_CAPABILITY_AM_NOTCH)
+    {
+      supportedNotches |= RSP_TCP_NOTCH_AM;
+    }
+    if (capabilities & RSP_CAPABILITY_BROADCAST_NOTCH)
+    {
+      supportedNotches |= RSP_TCP_NOTCH_BROADCAST;
+    }
+    if (capabilities & RSP_CAPABILITY_DAB_NOTCH)
+    {
+      supportedNotches |= RSP_TCP_NOTCH_DAB;
+    }
+    if (capabilities & RSP_CAPABILITY_RF_NOTCH)
+    {
+      supportedNotches |= RSP_TCP_NOTCH_RF;
+    }
+    if (parameter & ~supportedNotches)
+    {
+      throw CommandFailure(CommandStatus::Rejected,
+                           CommandResultCode::Unsupported,
+                           "Requested notch is not supported by this receiver");
+    }
     mReceiver.setNotches(parameter);
     mConfig.notches = parameter;
     loginfo("[IN] Set notch filters: 0x%x",
             static_cast<unsigned int>(parameter));
     return;
+  }
   case RSP_TCP_COMMAND_SET_BIAST:
   {
+    if ((mReceiver.deviceInfo().capabilities & RSP_CAPABILITY_BIAS_T) == 0)
+    {
+      throw CommandFailure(CommandStatus::Rejected,
+                           CommandResultCode::Unsupported,
+                           "Bias-T is not supported by this receiver");
+    }
     const bool enabled = booleanParameter(parameter);
     mReceiver.setBiasT(enabled);
     mConfig.biasTEnabled = enabled;
@@ -245,17 +357,34 @@ void CommandHandler::dispatch(std::uint8_t command, std::uint32_t parameter)
     return;
   }
   case RSP_TCP_COMMAND_SET_REFOUT:
+    if ((mReceiver.deviceInfo().capabilities & RSP_CAPABILITY_REF_OUT) == 0)
+    {
+      throw CommandFailure(CommandStatus::Rejected,
+                           CommandResultCode::Unsupported,
+                           "Reference output is not supported by this receiver");
+    }
     mReceiver.setReferenceOutput(booleanParameter(parameter));
     loginfo("[IN] Set reference output: %u",
             static_cast<unsigned int>(parameter));
     return;
   case RSP_TCP_COMMAND_SET_HDR:
+  {
+    const std::uint32_t hardwareVersion =
+        mReceiver.deviceInfo().hardwareVersion;
+    if (hardwareVersion != SDRPLAY_RSPdx_ID &&
+        hardwareVersion != SDRPLAY_RSPdxR2_ID)
+    {
+      throw CommandFailure(CommandStatus::Rejected,
+                           CommandResultCode::Unsupported,
+                           "HDR mode is not supported by this receiver");
+    }
     mReceiver.setHdrMode(booleanParameter(parameter));
     loginfo("[IN] Set HDR mode: %u", static_cast<unsigned int>(parameter));
     return;
+  }
   default:
-    logerr("[IN] Unknown extended command: 0x%02x",
-           static_cast<unsigned int>(command));
-    return;
+    throw CommandFailure(CommandStatus::Rejected,
+                         CommandResultCode::UnknownCommand,
+                         "Unknown extended command");
   }
 }

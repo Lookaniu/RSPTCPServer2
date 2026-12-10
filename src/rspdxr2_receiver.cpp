@@ -9,7 +9,9 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -226,6 +228,7 @@ public:
 
     const SampleRateSettings rate = sampleRateSettings(config.sampleRateHz);
     mDeviceFailed = false;
+    mHasSystemGain.store(false);
     mConfig = config;
     mConfig.gain = gainSettingsForIndex(config.gain.gainIndex);
     mLnaState = mConfig.gain.lnaState;
@@ -634,6 +637,14 @@ public:
   }
 
   RspDeviceInfo deviceInfo() const { return mInfo; }
+  std::optional<std::int32_t> systemGainTenthsDb() const noexcept
+  {
+    if (!mHasSystemGain.load())
+    {
+      return std::nullopt;
+    }
+    return mSystemGainTenthsDb.load();
+  }
 
   SampleRateSettings sampleRateSettings(std::uint32_t sampleRateHz)
   {
@@ -715,6 +726,15 @@ private:
     case sdrplay_api_GainChange:
       if (params && params->gainParams.gRdB < 200)
       {
+        const double currentGain = params->gainParams.currGain;
+        if (std::isfinite(currentGain) &&
+            currentGain >= std::numeric_limits<std::int32_t>::min() / 10.0 &&
+            currentGain <= std::numeric_limits<std::int32_t>::max() / 10.0)
+        {
+          receiver->mSystemGainTenthsDb.store(
+              static_cast<std::int32_t>(std::lround(currentGain * 10.0)));
+          receiver->mHasSystemGain.store(true);
+        }
         loginfo("[RSP] IF Gain (GR): %u dB, LNA GR: %u dB, LNA State: %u, "
                 "System Gain: %0.1f dB",
                 static_cast<unsigned int>(params->gainParams.gRdB),
@@ -785,6 +805,8 @@ private:
   bool mApiOpened = false;
   bool mStarted = false;
   std::atomic<int> mLnaState{0};
+  std::atomic<std::int32_t> mSystemGainTenthsDb{0};
+  std::atomic<bool> mHasSystemGain{false};
   std::atomic<bool> mDeviceFailed{false};
   std::atomic<bool> mRfChanged{false};
   std::atomic<bool> mStopping{false};
@@ -850,6 +872,10 @@ void RSPDXR2Receiver::setSampleCallback(RspSampleCallback callback,
 RspDeviceInfo RSPDXR2Receiver::deviceInfo() const
 {
   return mImpl->deviceInfo();
+}
+std::optional<std::int32_t> RSPDXR2Receiver::systemGainTenthsDb() const noexcept
+{
+  return mImpl->systemGainTenthsDb();
 }
 
 SampleRateSettings RSPDXR2Receiver::sampleRateSettings(std::uint32_t sampleRateHz)

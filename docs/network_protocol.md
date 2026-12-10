@@ -48,12 +48,11 @@ and the behavior of the upstream
   - process shutdown (Ctrl-C / SIGTERM),
   - the RSP is removed or reports a device failure (the **whole server
     process exits**, not only the session).
-- **[note] Orderly client close:** The command reader does not treat a
-  zero-byte `recv()` (TCP FIN) as end of session. In practice the session ends
-  when the next IQ `send()` fails. Clients should simply close the socket and
-  not rely on a prompt server-side teardown.
-- **No acknowledgements:** Except for the initial handshake, the server does
-  not send command acknowledgements or status replies.
+- **Orderly client close:** A zero-byte `recv()` ends the client session.
+- **Optional acknowledgements:** Raw sessions retain the original behavior
+  without command acknowledgements. Extended clients may opt into the
+  capability-negotiated framed feedback protocol described in
+  [protocol_feedback_design.md](./protocol_feedback_design.md).
 
 The client must not assume that TCP preserves message boundaries. It must
 handle partial writes or reads and read exactly the requested number of bytes
@@ -164,6 +163,7 @@ The capability bitmap values are:
 | `1 << 5` | `RSP_CAPABILITY_AM_NOTCH` | AM notch on the Hi-Z input (RSPduo) |
 | `1 << 6` | `RSP_CAPABILITY_RF_NOTCH` | RF (MW/FM) notch, RSP2 naming |
 | `1 << 7` | `RSP_CAPABILITY_AGC` | AGC control |
+| `1 << 8` | `RSP_CAPABILITY_FRAMED_FEEDBACK` | Opt-in framed IQ metadata and correlated command acknowledgements |
 
 There is no capability bit for HDR mode.
 
@@ -461,9 +461,10 @@ The bits are applied per model as follows:
 | RSPdx, RSPdx-R2 | `BROADCAST`, `DAB` |
 
 Note the naming difference: on the RSP2 the MW/FM notch is set by the `RF`
-bit, on other models by the `BROADCAST` bit. A client should set both bits
-when it wants "the broadcast notch" regardless of model. Each call replaces
-the whole mask. Unsupported bits are silently ignored.
+bit, on other models by the `BROADCAST` bit. Clients should send the
+model-specific bit; the TUI maps its broadcast-notch selection to `RF` on the
+RSP2. Each call replaces the whole mask. Unsupported bits are not applied;
+framed clients receive an `UNSUPPORTED` acknowledgement result.
 
 ### Set Bias-T (`0x25`)
 
@@ -490,8 +491,11 @@ and whether a capability bit advertises it (none is defined today).
 
 ## 7. IQ sample stream
 
-The server sends only IQ sample bytes after the handshake. There is no
-per-frame header or timestamp in the TCP stream.
+Without framed-feedback opt-in, the server sends only IQ sample bytes after
+the handshake. Extended clients that opt in using `0x28 1` receive framed IQ
+records, command acknowledgements, and optional metadata as specified in
+[protocol_feedback_design.md](./protocol_feedback_design.md). RTL legacy
+sessions and extended clients that do not opt in retain the raw stream.
 
 The sample format is selected at startup with `-b` (default `8`; any value
 other than 8 or 16 prints usage and exits):
@@ -670,11 +674,14 @@ import numpy as np
 iq = np.frombuffer(data, dtype="<i2").astype(np.float32).view(np.complex64)
 ```
 
-## 10. Future enhancement proposals
+## 10. Previous feedback sketch (superseded)
 
-The following is a backward-compatible proposal for adding command
-acknowledgements and error reporting to the RSP extended protocol. It is not
-implemented by the current server.
+The outline below is an earlier, incomplete proposal and was not implemented
+as written. The current implemented protocol for acknowledgements and IQ gain
+metadata is specified in
+[protocol_feedback_design.md](./protocol_feedback_design.md). In particular,
+the sketch's 9-byte command layout and 8-byte frame prefix are superseded by
+the negotiated `RSPFRAME` envelope and payloads specified there.
 
 ### 10.1 Capability advertisement
 

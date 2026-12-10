@@ -3,6 +3,7 @@
 #include "command_handler.h"
 #include "logger.h"
 #include "rtl_sdr_legacy.h"
+#include "rsp_frame_protocol.h"
 #include "rsp_tcp_api.h"
 
 #include <arpa/inet.h>
@@ -11,6 +12,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <poll.h>
 #include <stdexcept>
 #include <string>
@@ -29,7 +31,8 @@ namespace
     std::memcpy(capabilities.magic, RSP_CAPABILITIES_MAGIC,
                 sizeof(capabilities.magic));
     capabilities.version = htonl(RSP_CAPABILITIES_VERSION);
-    capabilities.capabilities = htonl(deviceInfo.capabilities);
+    capabilities.capabilities =
+        htonl(deviceInfo.capabilities | RSP_CAPABILITY_FRAMED_FEEDBACK);
     capabilities.hardware_version = htonl(deviceInfo.hardwareVersion);
     capabilities.sample_format = htonl(
         sampleFormat == RspSampleFormat::Unsigned8
@@ -47,6 +50,42 @@ namespace
     capabilities.ifgr_min = deviceInfo.ifgrMin;
     capabilities.ifgr_max = deviceInfo.ifgrMax;
     return capabilities;
+  }
+
+  struct SampleCallbackContext
+  {
+    IQSampleQueue &queue;
+    RSPReceiver &receiver;
+  };
+
+  void queueSamples(const short *iSamples, const short *qSamples,
+                    unsigned int sampleCount, void *context) noexcept
+  {
+    auto *callbackContext = static_cast<SampleCallbackContext *>(context);
+    callbackContext->queue.push(iSamples, qSamples, sampleCount,
+                                callbackContext->receiver.systemGainTenthsDb());
+  }
+
+  std::vector<std::uint8_t> acknowledgementPayload(
+      std::uint32_t requestId, std::uint8_t opcode,
+      const CommandResult &result)
+  {
+    std::vector<std::uint8_t> payload(16, 0);
+    rspframe::writeU32(payload.data(), requestId);
+    payload[4] = opcode;
+    payload[5] = static_cast<std::uint8_t>(result.status);
+    rspframe::writeU32(
+        payload.data() + 8, static_cast<std::uint32_t>(result.code));
+    rspframe::writeU32(payload.data() + 12, result.detail);
+    return payload;
+  }
+
+  rspframe::Frame modeReadyFrame()
+  {
+    rspframe::Frame frame;
+    frame.type = rspframe::kModeReady;
+    frame.sequence = 0;
+    return frame;
   }
 }
 
@@ -103,53 +142,6 @@ bool ClientSession::sendAll(
   return true;
 }
 
-bool ClientSession::clientIsConnected(int socket,
-                                      CommandHandler &commandHandler)
-{
-  pollfd clientPoll{};
-  clientPoll.fd = socket;
-  clientPoll.events = POLLIN;
-
-  const int pollResult = ::poll(&clientPoll, 1, 0);
-  if (pollResult < 0)
-  {
-    if (errno == EINTR)
-    {
-      return true;
-    }
-    throw std::runtime_error(std::string("Client poll failed: ") +
-                             std::strerror(errno));
-  }
-  if (pollResult == 0)
-  {
-    return true;
-  }
-  if (clientPoll.revents & (POLLERR | POLLNVAL))
-  {
-    throw std::runtime_error("Client socket reported an error");
-  }
-  if (clientPoll.revents & (POLLIN | POLLHUP))
-  {
-    std::uint8_t input[256];
-    const ssize_t received = ::recv(socket, input, sizeof(input), 0);
-    if (received == 0)
-    {
-      return false;
-    }
-    if (received < 0)
-    {
-      if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
-      {
-        return true;
-      }
-      throw std::runtime_error(std::string("Client receive failed: ") +
-                               std::strerror(errno));
-    }
-    commandHandler.process(input, static_cast<std::size_t>(received));
-  }
-  return true;
-}
-
 void ClientSession::run(int clientSocket)
 {
   if (mShutdownRequested && mShutdownRequested())
@@ -179,7 +171,8 @@ void ClientSession::run(int clientSocket)
   try
   {
     CommandHandler commandHandler(mReceiver, mConfig, mExtendedMode);
-    mReceiver.setSampleCallback(IQSampleQueue::sampleCallback, &mSampleQueue);
+    SampleCallbackContext sampleContext{mSampleQueue, mReceiver};
+    mReceiver.setSampleCallback(queueSamples, &sampleContext);
     mReceiver.start(mConfig);
     const auto receiverIsHealthy = [this]
     {
@@ -199,7 +192,9 @@ void ClientSession::run(int clientSocket)
         sendAll(clientSocket, &dongleInfo, sizeof(dongleInfo),
                 mShutdownRequested);
     const RspDeviceInfo deviceInfo = mReceiver.deviceInfo();
-    if (sessionActive && mExtendedMode && deviceInfo.hardwareVersion != 0)
+    const bool framedSupported =
+        mExtendedMode && deviceInfo.hardwareVersion != 0;
+    if (sessionActive && framedSupported)
     {
       const rsp_extended_capabilities_t capabilities =
           extendedCapabilities(deviceInfo, mConfig.sampleFormat);
@@ -216,17 +211,181 @@ void ClientSession::run(int clientSocket)
       loginfo("[SYS] Streaming IQ data to client");
     }
 
-    std::vector<std::uint8_t> packet;
+    bool framedMode = false;
+    std::vector<std::uint8_t> rawCommandBuffer;
+    rspframe::Parser commandParser;
+    std::uint32_t lastRequestId = 0;
+    std::uint32_t expectedCommandSequence = 0;
+    std::uint32_t acknowledgementSequence = 0;
+    auto sendFrame = [&](const rspframe::Frame &frame)
+    {
+      const std::vector<std::uint8_t> bytes = rspframe::encode(frame);
+      return sendAll(clientSocket, bytes.data(), bytes.size(),
+                     mShutdownRequested);
+    };
+    auto processInput = [&](const std::uint8_t *input, std::size_t length)
+    {
+      if (!framedMode)
+      {
+        rawCommandBuffer.insert(rawCommandBuffer.end(), input,
+                                input + length);
+        std::size_t offset = 0;
+        while (rawCommandBuffer.size() - offset >= 5)
+        {
+          const std::uint8_t opcode = rawCommandBuffer[offset];
+          const std::uint32_t parameter =
+              rspframe::readU32(rawCommandBuffer.data() + offset + 1);
+          offset += 5;
+
+          if (framedSupported && opcode == 0x28 && parameter == 0)
+          {
+            continue;
+          }
+          if (framedSupported && opcode == 0x28 && parameter == 1)
+          {
+            if (offset != rawCommandBuffer.size())
+            {
+              throw std::runtime_error(
+                  "Raw commands followed the framed-mode request");
+            }
+            rawCommandBuffer.clear();
+            mSampleQueue.enterFramedMode();
+            framedMode = true;
+            return sendFrame(modeReadyFrame());
+          }
+          commandHandler.execute(opcode, parameter);
+        }
+        if (offset != 0)
+        {
+          rawCommandBuffer.erase(
+              rawCommandBuffer.begin(),
+              rawCommandBuffer.begin() + static_cast<std::ptrdiff_t>(offset));
+        }
+        return true;
+      }
+
+      commandParser.append(input, length);
+      rspframe::Frame frame;
+      while (commandParser.next(frame))
+      {
+        if (frame.type != rspframe::kCommand)
+        {
+          continue;
+        }
+        if (frame.payload.size() != 9)
+        {
+          throw std::runtime_error("Invalid framed command payload length");
+        }
+        if (frame.sequence != expectedCommandSequence++)
+        {
+          throw std::runtime_error("Invalid framed command sequence");
+        }
+
+        const std::uint32_t requestId = rspframe::readU32(frame.payload.data());
+        const std::uint8_t opcode = frame.payload[4];
+        const std::uint32_t parameter =
+            rspframe::readU32(frame.payload.data() + 5);
+        CommandResult result;
+        if (requestId == 0 || requestId <= lastRequestId)
+        {
+          result.status = CommandStatus::Rejected;
+          result.code = CommandResultCode::InvalidParameter;
+        }
+        else
+        {
+          lastRequestId = requestId;
+          result = commandHandler.execute(opcode, parameter);
+        }
+
+        rspframe::Frame acknowledgement;
+        acknowledgement.type = rspframe::kCommandAck;
+        acknowledgement.sequence = acknowledgementSequence++;
+        acknowledgement.payload =
+            acknowledgementPayload(requestId, opcode, result);
+        if (!sendFrame(acknowledgement))
+        {
+          return false;
+        }
+      }
+      return true;
+    };
+
     while (sessionActive &&
            !(mShutdownRequested && mShutdownRequested()) &&
-           receiverIsHealthy() &&
-           clientIsConnected(clientSocket, commandHandler))
+           receiverIsHealthy())
     {
-      if (mSampleQueue.pop(packet, std::chrono::milliseconds(100)))
+      pollfd clientPoll{};
+      clientPoll.fd = clientSocket;
+      clientPoll.events = POLLIN;
+      const int pollResult = ::poll(&clientPoll, 1, 0);
+      if (pollResult < 0)
       {
-        sessionActive =
-            sendAll(clientSocket, packet.data(), packet.size(),
-                    mShutdownRequested);
+        if (errno != EINTR)
+        {
+          throw std::runtime_error(std::string("Client poll failed: ") +
+                                   std::strerror(errno));
+        }
+      }
+      else if (pollResult > 0)
+      {
+        if (clientPoll.revents & (POLLERR | POLLNVAL))
+        {
+          throw std::runtime_error("Client socket reported an error");
+        }
+        if (clientPoll.revents & (POLLIN | POLLHUP))
+        {
+          std::uint8_t input[8192];
+          const ssize_t received =
+              ::recv(clientSocket, input, sizeof(input), 0);
+          if (received == 0)
+          {
+            sessionActive = false;
+            break;
+          }
+          if (received < 0)
+          {
+            if (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)
+            {
+              throw std::runtime_error(
+                  std::string("Client receive failed: ") +
+                  std::strerror(errno));
+            }
+          }
+          else
+          {
+            sessionActive = processInput(
+                input, static_cast<std::size_t>(received));
+          }
+        }
+      }
+
+      IQSampleBatch batch;
+      if (sessionActive &&
+          mSampleQueue.pop(batch, std::chrono::milliseconds(100)))
+      {
+        if (framedMode)
+        {
+          rspframe::Frame frame;
+          frame.type = rspframe::kIqData;
+          frame.sequence = batch.sequence;
+          frame.payload = std::move(batch.payload);
+          if (batch.systemGainTenthsDb)
+          {
+            rspframe::Tlv systemGain;
+            systemGain.type = rspframe::kSystemGainTlv;
+            systemGain.value.resize(4);
+            rspframe::writeU32(
+                systemGain.value.data(),
+                static_cast<std::uint32_t>(*batch.systemGainTenthsDb));
+            frame.extensions.push_back(std::move(systemGain));
+          }
+          sessionActive = sendFrame(frame);
+        }
+        else
+        {
+          sessionActive = sendAll(clientSocket, batch.payload.data(),
+                                  batch.payload.size(), mShutdownRequested);
+        }
       }
     }
     bool receiverFailed = !receiverIsHealthy();

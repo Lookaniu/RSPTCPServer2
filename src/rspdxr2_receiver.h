@@ -37,6 +37,7 @@ public:
   void validateNotches(std::uint32_t notches) override;
 
   RspDeviceInfo deviceInfo() const override;
+  std::optional<std::int32_t> systemGainTenthsDb() const noexcept override;
 
 private:
   class Impl;

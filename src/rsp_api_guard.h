@@ -5,13 +5,28 @@
 #include <stdexcept>
 #include <string>
 
+class RSPApiError : public std::runtime_error
+{
+public:
+  RSPApiError(const char *operation, sdrplay_api_ErrT error)
+      : std::runtime_error(std::string(operation) +
+                           " failed with SDRplay API error " +
+                           std::to_string(static_cast<int>(error))),
+        mCode(static_cast<int>(error))
+  {
+  }
+
+  int code() const noexcept { return mCode; }
+
+private:
+  int mCode;
+};
+
 class RSPAPIGuard {
     protected:
     static void throwApiError(const char *operation, sdrplay_api_ErrT error)
   {
-    throw std::runtime_error(std::string(operation) +
-                             " failed with SDRplay API error " +
-                             std::to_string(static_cast<int>(error)));
+    throw RSPApiError(operation, error);
   }
 
   static void checkApiResult(const char *operation, sdrplay_api_ErrT error)

@@ -23,7 +23,6 @@ public:
 private:
   static bool sendAll(int socket, const void *data, std::size_t length,
                       const std::function<bool()> &shutdownRequested);
-  bool clientIsConnected(int socket, CommandHandler &commandHandler);
 
   RSPReceiver &mReceiver;
   const RspReceiverConfig &mConfig;
