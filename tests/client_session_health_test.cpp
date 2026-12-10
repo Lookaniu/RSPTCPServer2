@@ -1,6 +1,8 @@
 #include "client_session.h"
 #include "logger.h"
+#include "rsp_tcp_api.h"
 
+#include <arpa/inet.h>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -64,7 +66,10 @@ namespace
       mSampleContext = context;
     }
 
-    RspDeviceInfo deviceInfo() const override { return {}; }
+    RspDeviceInfo deviceInfo() const override
+    {
+      return {"RSP1", 1, RSP_CAPABILITY_AGC, 1};
+    }
 
     SampleRateSettings sampleRateSettings(std::uint32_t sampleRateHz) override
     {
@@ -103,7 +108,7 @@ namespace
     }
   }
 
-  void verifyHealthFailureStopsSession()
+  void verifyHealthFailureStopsSession(bool extendedMode)
   {
     if (Logger::instance().initialize(
             "/tmp/rsptcp-client-session-health-test.log", false) != 0)
@@ -127,7 +132,7 @@ namespace
     IQSampleQueue sampleQueue(config.sampleFormat);
     std::atomic<bool> receiverHealthy{true};
     ClientSession session(receiver, config, sampleQueue, receiverHealthy,
-                          false);
+                          extendedMode);
     std::exception_ptr sessionError;
     std::thread sessionThread([&]
                               {
@@ -150,6 +155,25 @@ namespace
       if (std::memcmp(header.data(), "RTL0", 4) != 0)
       {
         throw std::runtime_error("Session did not send the RTL-TCP header");
+      }
+
+      if (extendedMode)
+      {
+        std::array<std::uint8_t, 45> capabilities{};
+        receiveExact(sockets[1], capabilities.data(), capabilities.size());
+        if (std::memcmp(capabilities.data(), "RSP0", 4) != 0)
+        {
+          throw std::runtime_error(
+              "Session did not send RSP extended capabilities");
+        }
+        std::uint32_t versionNetwork = 0;
+        std::memcpy(&versionNetwork, capabilities.data() + 4,
+                    sizeof(versionNetwork));
+        if (ntohl(versionNetwork) != RSP_CAPABILITIES_VERSION)
+        {
+          throw std::runtime_error(
+              "Session sent an invalid RSP capabilities version");
+        }
       }
 
       std::uint8_t data[4096];
@@ -195,7 +219,8 @@ int main()
 {
   try
   {
-    verifyHealthFailureStopsSession();
+    verifyHealthFailureStopsSession(false);
+    verifyHealthFailureStopsSession(true);
   }
   catch (const std::exception &error)
   {

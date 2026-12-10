@@ -55,6 +55,11 @@ struct RspDeviceInfo
   std::uint32_t hardwareVersion = 0;
   std::uint32_t capabilities = 0;
   std::uint8_t tunerCount = 0;
+  std::uint8_t antennaInputCount = 1;
+  std::string thirdAntennaName;
+  std::int32_t thirdAntennaFreqLimitHz = 0;
+  std::uint8_t ifgrMin = 20;
+  std::uint8_t ifgrMax = 59;
 };
 
 struct SampleRateSettings

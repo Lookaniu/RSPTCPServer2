@@ -1,4 +1,5 @@
 #include <arpa/inet.h>
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
@@ -14,6 +15,7 @@
 #include <string>
 #include <sys/socket.h>
 #include <unistd.h>
+
 #include <vector>
 
 namespace
@@ -21,11 +23,40 @@ namespace
   constexpr std::uint32_t kExpectedTunerType = 5;
   constexpr std::uint32_t kExpectedGainCount = 28;
   constexpr std::size_t kDongleInfoSize = 12;
+  constexpr std::size_t kRspMagicSize = 4;
+  constexpr std::size_t kRspCapabilitiesSize = 45;
+
+  // RSP extended command opcodes (from rsp_tcp_api.h)
+  constexpr std::uint8_t kCmdSetAntenna = 0x1F;
+  constexpr std::uint8_t kCmdSetLnaState = 0x20;
+  constexpr std::uint8_t kCmdSetIfGainReduction = 0x21;
+  constexpr std::uint8_t kCmdSetAgc = 0x22;
+  constexpr std::uint8_t kCmdSetAgcSetpoint = 0x23;
+  constexpr std::uint8_t kCmdSetNotch = 0x24;
+  constexpr std::uint8_t kCmdSetBiast = 0x25;
+  constexpr std::uint8_t kCmdSetRefout = 0x26;
+  constexpr std::uint8_t kCmdSetHdr = 0x27;
 
   struct ControlCommand
   {
     std::uint8_t id;
     std::uint32_t parameter;
+  };
+
+  struct RspCapabilities
+  {
+    bool detected = false;
+    char magic[5] = "";
+    std::uint32_t version = 0;
+    std::uint32_t capabilities = 0;
+    std::uint32_t hardwareVersion = 0;
+    std::uint32_t sampleFormat = 0;
+    unsigned char antennaInputCount = 0;
+    char thirdAntennaName[14] = "";
+    int thirdAntennaFreqLimit = 0;
+    unsigned char tunerCount = 0;
+    unsigned char ifgrMin = 0;
+    unsigned char ifgrMax = 0;
   };
 
   struct ClientOptions
@@ -35,6 +66,7 @@ namespace
     std::size_t dataBytes = 4096;
     unsigned long sampleBits = 8;
     unsigned long timeoutMs = 30000;
+    bool testExtendedMode = false;
     std::vector<ControlCommand> commands;
   };
 
@@ -93,6 +125,26 @@ namespace
     return value;
   }
 
+  unsigned long parseCommandId(const char *text)
+  {
+    if (!text || text[0] == '\0' || text[0] == '-')
+    {
+      throw std::invalid_argument("Invalid command ID");
+    }
+
+    const int base = text[0] == '0' && (text[1] == 'x' || text[1] == 'X')
+                         ? 16
+                         : 10;
+    errno = 0;
+    char *end = nullptr;
+    const unsigned long value = std::strtoul(text, &end, base);
+    if (errno != 0 || !end || *end != '\0' || value > 255)
+    {
+      throw std::invalid_argument("Invalid command ID");
+    }
+    return value;
+  }
+
   std::uint32_t parseCommandParameter(const char *text)
   {
     if (!text || text[0] == '\0')
@@ -119,7 +171,8 @@ namespace
     int argument = 1;
     int positionalCount = 0;
     while (argument < argc &&
-           std::strcmp(argv[argument], "--command") != 0)
+           std::strcmp(argv[argument], "--command") != 0 &&
+           std::strcmp(argv[argument], "--extended") != 0)
     {
       switch (positionalCount)
       {
@@ -151,7 +204,7 @@ namespace
       default:
         throw std::invalid_argument(
             "Usage: rsptcp_test_client [host [port [bytes [sample-bits "
-            "[timeout-ms]]]]] [--command id parameter]...");
+            "[timeout-ms]]]]] [--extended] [--command id parameter]...");
       }
       ++argument;
       ++positionalCount;
@@ -159,20 +212,27 @@ namespace
 
     while (argument < argc)
     {
-      if (std::strcmp(argv[argument], "--command") != 0 ||
-          argument + 2 >= argc)
+      if (std::strcmp(argv[argument], "--extended") == 0)
+      {
+        options.testExtendedMode = true;
+        ++argument;
+      }
+      else if (std::strcmp(argv[argument], "--command") != 0 ||
+               argument + 2 >= argc)
       {
         throw std::invalid_argument(
             "Usage: rsptcp_test_client [host [port [bytes [sample-bits "
-            "[timeout-ms]]]]] [--command id parameter]...");
+            "[timeout-ms]]]]] [--extended] [--command id parameter]...");
       }
-      const auto commandId = parseNumber(argv[argument + 1], "command ID",
-                                         0, 255);
-      const std::uint32_t parameter =
-          parseCommandParameter(argv[argument + 2]);
-      options.commands.push_back(
-          {static_cast<std::uint8_t>(commandId), parameter});
-      argument += 3;
+      else
+      {
+        const auto commandId = parseCommandId(argv[argument + 1]);
+        const std::uint32_t parameter =
+            parseCommandParameter(argv[argument + 2]);
+        options.commands.push_back(
+            {static_cast<std::uint8_t>(commandId), parameter});
+        argument += 3;
+      }
     }
 
     const std::size_t bytesPerComplexSample = options.sampleBits == 8 ? 2 : 4;
@@ -426,15 +486,166 @@ namespace
     }
   }
 
+  bool readExtendedCapabilities(int socket, RspCapabilities &caps,
+                                std::vector<std::uint8_t> &iqPrefix,
+                                unsigned long timeoutMs)
+  {
+    std::uint8_t magicBuf[kRspMagicSize];
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::milliseconds(timeoutMs);
+
+    try
+    {
+      receiveExact(socket, magicBuf, sizeof(magicBuf), deadline);
+    }
+    catch (const std::exception &e)
+    {
+      throw std::runtime_error(
+          "Failed to read extended capabilities: " + std::string(e.what()));
+    }
+
+    if (std::memcmp(magicBuf, "RSP0", 4) != 0)
+    {
+      iqPrefix.assign(magicBuf, magicBuf + sizeof(magicBuf));
+      std::printf("No RSP0 extension detected; continuing with the RTL "
+                  "stream.\n");
+      return false;
+    }
+
+    caps.detected = true;
+    std::memcpy(caps.magic, magicBuf, 4);
+    caps.magic[4] = '\0';
+
+    // Read the remaining 41 bytes of the capabilities structure
+    std::uint8_t rest[kRspCapabilitiesSize - kRspMagicSize];
+    receiveExact(socket, rest, sizeof(rest), deadline);
+
+    // Parse fields (big-endian for version/caps/hw_ver/sample_format)
+    std::memcpy(&caps.version, rest + 0, 4);
+    caps.version = ntohl(caps.version);
+    std::memcpy(&caps.capabilities, rest + 4, 4);
+    caps.capabilities = ntohl(caps.capabilities);
+    // reserved at offset 8 (skip)
+    std::memcpy(&caps.hardwareVersion, rest + 12, 4);
+    caps.hardwareVersion = ntohl(caps.hardwareVersion);
+    std::memcpy(&caps.sampleFormat, rest + 16, 4);
+    caps.sampleFormat = ntohl(caps.sampleFormat);
+
+    // antenna_input_count at offset 20 (single byte)
+    caps.antennaInputCount = rest[20];
+
+    // third_antenna_name at offset 21 (13 bytes)
+    std::memcpy(caps.thirdAntennaName, rest + 21, 13);
+    caps.thirdAntennaName[13] = '\0';
+
+    // third_antenna_freq_limit at offset 34 (little-endian int32!)
+    std::memcpy(&caps.thirdAntennaFreqLimit, rest + 34, 4);
+
+    // tuner_count at offset 38
+    caps.tunerCount = rest[38];
+    // ifgr_min at offset 39
+    caps.ifgrMin = rest[39];
+    // ifgr_max at offset 40
+    caps.ifgrMax = rest[40];
+
+    return true;
+  }
+
+  void printExtendedCapabilities(const RspCapabilities &caps)
+  {
+    std::printf("RSP Extended Capabilities:\n");
+    std::printf("  Magic: %s\n", caps.magic);
+    std::printf("  Version: %u\n", static_cast<unsigned int>(caps.version));
+    std::printf("  Capabilities bitmap: 0x%08X\n",
+                static_cast<unsigned int>(caps.capabilities));
+    std::printf("  Hardware version: %u\n",
+                static_cast<unsigned int>(caps.hardwareVersion));
+    std::printf("  Sample format: %u (%s)\n",
+                static_cast<unsigned int>(caps.sampleFormat),
+                caps.sampleFormat == 1 ? "8-bit unsigned" :
+                caps.sampleFormat == 2 ? "16-bit signed" : "unknown");
+    std::printf("  Antenna input count: %u\n",
+                static_cast<unsigned int>(caps.antennaInputCount));
+    std::printf("  Third antenna name: %s\n", caps.thirdAntennaName);
+    std::printf("  Third antenna freq limit: %d Hz\n",
+                caps.thirdAntennaFreqLimit);
+    std::printf("  Tuner count: %u\n",
+                static_cast<unsigned int>(caps.tunerCount));
+    std::printf("  IF gain reduction range: %u-%u dB\n",
+                static_cast<unsigned int>(caps.ifgrMin),
+                static_cast<unsigned int>(caps.ifgrMax));
+
+    // Decode capability bits
+    if (caps.capabilities & (1 << 0)) std::printf("  [x] Bias-T\n");
+    if (caps.capabilities & (1 << 1)) std::printf("  [x] Reference output\n");
+    if (caps.capabilities & (1 << 2)) std::printf("  [x] Reference input\n");
+    if (caps.capabilities & (1 << 3)) std::printf("  [x] Broadcast notch\n");
+    if (caps.capabilities & (1 << 4)) std::printf("  [x] DAB notch\n");
+    if (caps.capabilities & (1 << 5)) std::printf("  [x] AM notch\n");
+    if (caps.capabilities & (1 << 6)) std::printf("  [x] RF notch\n");
+    if (caps.capabilities & (1 << 7)) std::printf("  [x] AGC\n");
+  }
+
+  void sendExtendedTestCommands(int socket)
+  {
+    std::printf("\nSending RSP extended test commands...\n");
+
+    // Test antenna selection (input A = 0)
+    ControlCommand cmd;
+    cmd.id = kCmdSetAntenna;
+    cmd.parameter = 0;
+    sendCommands(socket, {cmd});
+
+    // Test LNA state (set to 15)
+    cmd.id = kCmdSetLnaState;
+    cmd.parameter = 15;
+    sendCommands(socket, {cmd});
+
+    // Test IF gain reduction (set to 20 dB)
+    cmd.id = kCmdSetIfGainReduction;
+    cmd.parameter = 20;
+    sendCommands(socket, {cmd});
+
+    // Test AGC disable
+    cmd.id = kCmdSetAgc;
+    cmd.parameter = 0;
+    sendCommands(socket, {cmd});
+
+    // Test AGC setpoint (-30 dBFS)
+    std::int32_t setpoint = -30;
+    cmd.id = kCmdSetAgcSetpoint;
+    std::memcpy(&cmd.parameter, &setpoint, 4);
+    sendCommands(socket, {cmd});
+
+    // Test notch filters (enable AM and broadcast notches)
+    cmd.id = kCmdSetNotch;
+    cmd.parameter = (1 << 0) | (1 << 1);  // RSP_TCP_NOTCH_AM | RSP_TCP_NOTCH_BROADCAST
+    sendCommands(socket, {cmd});
+
+    // Test Bias-T enable
+    cmd.id = kCmdSetBiast;
+    cmd.parameter = 1;
+    sendCommands(socket, {cmd});
+
+    std::printf("All extended test commands sent.\n");
+  }
+
   std::uint64_t checksumData(int socket, std::size_t length,
-                             unsigned long timeoutMs)
+                             unsigned long timeoutMs,
+                             const std::vector<std::uint8_t> &prefix = {})
   {
     constexpr std::uint64_t offsetBasis = 14695981039346656037ULL;
     constexpr std::uint64_t prime = 1099511628211ULL;
     constexpr std::size_t chunkSize = 4096;
     std::uint8_t buffer[chunkSize];
     std::uint64_t checksum = offsetBasis;
-    std::size_t remaining = length;
+    const std::size_t prefixLength =
+        std::min(length, prefix.size());
+    for (std::size_t i = 0; i < prefixLength; ++i)
+    {
+      checksum = (checksum ^ prefix[i]) * prime;
+    }
+    std::size_t remaining = length - prefixLength;
     const auto deadline = std::chrono::steady_clock::now() +
                           std::chrono::milliseconds(timeoutMs);
 
@@ -466,13 +677,32 @@ int main(int argc, char **argv)
     receiveExact(socket.get(), header, sizeof(header), headerDeadline);
     validateDongleInfo(header);
 
+    std::vector<std::uint8_t> iqPrefix;
+    // If extended mode is requested, try to read RSP capabilities
+    if (options.testExtendedMode)
+    {
+      RspCapabilities caps;
+      const bool hasCaps = readExtendedCapabilities(
+          socket.get(), caps, iqPrefix, options.timeoutMs);
+
+      if (hasCaps)
+      {
+        printExtendedCapabilities(caps);
+
+        // Send extended test commands
+        sendExtendedTestCommands(socket.get());
+      }
+    }
+
+    // Send any user-specified commands
     sendCommands(socket.get(), options.commands);
 
     std::printf("RTL-TCP header validated; waiting for %zu I/Q data bytes...\n",
                 options.dataBytes);
     std::fflush(stdout);
     const std::uint64_t checksum =
-        checksumData(socket.get(), options.dataBytes, options.timeoutMs);
+        checksumData(socket.get(), options.dataBytes, options.timeoutMs,
+                     iqPrefix);
     const std::size_t samples =
         options.dataBytes / (options.sampleBits == 8 ? 2 : 4);
 

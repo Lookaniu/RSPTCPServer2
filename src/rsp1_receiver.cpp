@@ -23,20 +23,20 @@ namespace rsp1
   constexpr std::uint32_t kMaxDecimation = 64;
 
   const std::uint8_t amLna[] = {
-      8,8,8,8,8,8,7,7,7,7,7,6,5,5,4,4,4,2,2,1,0,0,0,0,0,0,0,0,0};
+      3,3,3,3,3,3,3,1,1,1,1,1,1,2,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0};
   const std::uint8_t amIf[] = {
-      59,55,52,48,44,41,56,52,49,45,41,44,45,41,48,44,40,45,42,43,
-      49,46,42,38,35,31,27,24,20};
+      59,56,53,50,47,44,41,58,55,52,49,46,43,45,42,58,55,52,49,46,
+      43,41,38,35,32,29,26,23,20};
   const std::uint8_t band45Lna[] = {
-      5,5,5,5,5,5,5,4,4,4,4,4,4,4,3,3,2,2,1,0,0,0,0,0,0,0,0,0,0};
+      3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,2,2,2,1,1,1,1,1,0,0,0,0};
   const std::uint8_t band45If[] = {
-      59,56,53,50,48,45,42,58,55,52,49,47,44,41,43,40,44,41,42,46,
-      43,40,37,34,31,29,26,23,20};
+      59,57,54,52,50,47,45,43,40,38,36,33,31,29,27,24,22,27,24,22,
+      32,29,27,25,22,27,25,22,20};
   const std::uint8_t lbandLna[] = {
-      4,4,4,4,4,4,4,4,3,3,3,3,3,3,3,2,2,1,1,0,0,0,0,0,0,0,0,0,0};
+      3,3,3,3,3,3,3,3,3,2,2,1,1,1,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0};
   const std::uint8_t lbandIf[] = {
-      59,56,54,51,48,45,43,40,56,54,51,48,45,43,40,43,41,44,41,44,
-      42,39,36,34,31,28,25,23,20};
+      59,57,55,52,50,48,46,43,41,44,42,53,51,49,47,44,42,45,43,40,
+      38,36,34,31,29,27,25,22,20};
 
   std::uint32_t gainBand(std::uint32_t frequencyHz)
   {
@@ -44,7 +44,7 @@ namespace rsp1
     if (frequencyHz < 120000000) return 1;
     if (frequencyHz < 250000000) return 2;
     if (frequencyHz < 420000000) return 3;
-    if (frequencyHz < 600000000) return 4;
+    if (frequencyHz < 1000000000) return 4;
     return 5;
   }
 }
@@ -120,8 +120,7 @@ public:
 
   void validateNotches(std::uint32_t notches)
   {
-    if (notches != 0)
-      throw std::invalid_argument("RSP1 does not support notch filters");
+    (void)notches;
   }
 
   void start(const RspReceiverConfig &config)
@@ -131,24 +130,21 @@ public:
     if (config.frequencyHz < rsp1::kMinFrequencyHz ||
         config.frequencyHz > rsp1::kMaxFrequencyHz)
       throw std::invalid_argument("RSP1 frequency must be from 10 kHz to 2 GHz");
-    if (config.hdrEnabled)
-      throw std::invalid_argument("RSP1 does not support HDR mode");
-    validateNotches(config.notches);
-    if (config.antenna != RspAntennaPort::A)
-      throw std::invalid_argument("RSP1 only supports Antenna A");
-    if (config.biasTEnabled)
-      throw std::invalid_argument("RSP1 does not support Bias-T");
-    if (config.referenceOutputEnabled)
-      throw std::invalid_argument("RSP1 does not support reference clock output");
+    RspReceiverConfig normalized = config;
+    normalized.antenna = RspAntennaPort::A;
+    normalized.biasTEnabled = false;
+    normalized.referenceOutputEnabled = false;
+    normalized.notches = 0;
+    normalized.hdrEnabled = false;
 
-    const SampleRateSettings rate = sampleRateSettings(config.sampleRateHz);
+    const SampleRateSettings rate = sampleRateSettings(normalized.sampleRateHz);
     mDeviceFailed = false;
-    mConfig = config;
+    mConfig = normalized;
     mConfig.gain = gainSettingsForIndex(config.gain.gainIndex);
     mLnaState = mConfig.gain.lnaState;
 
     mDeviceParams->devParams->fsFreq.fsHz = rate.deviceRateHz;
-    mChannelParams->tunerParams.rfFreq.rfHz = config.frequencyHz;
+    mChannelParams->tunerParams.rfFreq.rfHz = normalized.frequencyHz;
     mChannelParams->tunerParams.bwType = rate.bandwidth;
     mChannelParams->tunerParams.ifType = sdrplay_api_IF_Zero;
     mChannelParams->tunerParams.gain.gRdB = mConfig.gain.ifGainReductionDb;
@@ -158,7 +154,7 @@ public:
     mChannelParams->ctrlParams.decimation.enable = rate.decimation > 1;
     mChannelParams->ctrlParams.decimation.decimationFactor = rate.decimation;
     mChannelParams->ctrlParams.decimation.wideBandSignal = 1;
-    setAntennaParameters(config.antenna);
+    setAntennaParameters(normalized.antenna);
 
     mCallbacks.StreamACbFn = &Impl::streamCallback;
     mCallbacks.StreamBCbFn = &Impl::streamCallback;
@@ -329,17 +325,12 @@ public:
     if (index >= 29) throw std::invalid_argument("Invalid RSP1 gain index");
     RspGainSettings gain = mConfig.gain;
     gain.gainIndex = index;
-    if (frequencyHz < 60000000)
+    if (frequencyHz < 420000000)
     {
       gain.ifGainReductionDb = rsp1::amIf[index];
       gain.lnaState = rsp1::amLna[index];
     }
-    else if (frequencyHz < 420000000)
-    {
-      gain.ifGainReductionDb = rsp1::amIf[index];
-      gain.lnaState = rsp1::amLna[index];
-    }
-    else if (frequencyHz < 600000000)
+    else if (frequencyHz < 1000000000)
     {
       gain.ifGainReductionDb = rsp1::band45If[index];
       gain.lnaState = rsp1::band45Lna[index];
@@ -374,32 +365,35 @@ public:
   void setAntenna(RspAntennaPort antenna)
   {
     requireStarted();
-    if (antenna != RspAntennaPort::A)
-      throw std::invalid_argument("RSP1 only supports Antenna A");
+    (void)antenna;
+    mConfig.antenna = RspAntennaPort::A;
   }
 
   void setBiasT(bool enabled)
   {
     requireStarted();
-    throw std::invalid_argument("RSP1 does not support Bias-T");
+    (void)enabled;
+    mConfig.biasTEnabled = false;
   }
 
   void setReferenceOutput(bool enabled)
   {
     requireOpen();
-    throw std::invalid_argument("RSP1 does not support reference clock output");
+    (void)enabled;
+    mConfig.referenceOutputEnabled = false;
   }
 
   void setHdrMode(bool enabled)
   {
-    if (enabled) throw std::invalid_argument("RSP1 does not support HDR mode");
+    (void)enabled;
+    mConfig.hdrEnabled = false;
   }
 
   void setNotches(std::uint32_t notches)
   {
     requireStarted();
-    validateNotches(notches);
-    mConfig.notches = notches;
+    (void)notches;
+    mConfig.notches = 0;
   }
 
   void setSampleCallback(RspSampleCallback callback, void *context)

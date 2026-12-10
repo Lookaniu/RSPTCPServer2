@@ -98,6 +98,9 @@ public:
         RSP_CAPABILITY_DAB_NOTCH | RSP_CAPABILITY_BROADCAST_NOTCH |
         RSP_CAPABILITY_REF_IN;
     mInfo.tunerCount = 1;
+    mInfo.antennaInputCount = 3;
+    mInfo.thirdAntennaName = "Antenna C";
+    mInfo.thirdAntennaFreqLimitHz = 200000000;
   }
 
   ~Impl()

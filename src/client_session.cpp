@@ -3,8 +3,10 @@
 #include "command_handler.h"
 #include "logger.h"
 #include "rtl_sdr_legacy.h"
+#include "rsp_tcp_api.h"
 
 #include <arpa/inet.h>
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
@@ -14,6 +16,39 @@
 #include <string>
 #include <sys/socket.h>
 #include <vector>
+
+namespace
+{
+  static_assert(sizeof(rsp_extended_capabilities_t) == 45,
+                "Unexpected RSP capabilities structure size");
+
+  rsp_extended_capabilities_t extendedCapabilities(
+      const RspDeviceInfo &deviceInfo, RspSampleFormat sampleFormat)
+  {
+    rsp_extended_capabilities_t capabilities{};
+    std::memcpy(capabilities.magic, RSP_CAPABILITIES_MAGIC,
+                sizeof(capabilities.magic));
+    capabilities.version = htonl(RSP_CAPABILITIES_VERSION);
+    capabilities.capabilities = htonl(deviceInfo.capabilities);
+    capabilities.hardware_version = htonl(deviceInfo.hardwareVersion);
+    capabilities.sample_format = htonl(
+        sampleFormat == RspSampleFormat::Unsigned8
+            ? RSP_TCP_SAMPLE_FORMAT_UINT8
+            : RSP_TCP_SAMPLE_FORMAT_INT16);
+    capabilities.antenna_input_count = deviceInfo.antennaInputCount;
+    const std::size_t antennaNameLength =
+        std::min(deviceInfo.thirdAntennaName.size(),
+                 sizeof(capabilities.third_antenna_name) - 1);
+    std::memcpy(capabilities.third_antenna_name,
+                deviceInfo.thirdAntennaName.data(), antennaNameLength);
+    capabilities.third_antenna_freq_limit =
+        deviceInfo.thirdAntennaFreqLimitHz;
+    capabilities.tuner_count = deviceInfo.tunerCount;
+    capabilities.ifgr_min = deviceInfo.ifgrMin;
+    capabilities.ifgr_max = deviceInfo.ifgrMax;
+    return capabilities;
+  }
+}
 
 ClientSession::ClientSession(RSPReceiver &receiver,
                              const RspReceiverConfig &config,
@@ -163,6 +198,19 @@ void ClientSession::run(int clientSocket)
     bool sessionActive =
         sendAll(clientSocket, &dongleInfo, sizeof(dongleInfo),
                 mShutdownRequested);
+    const RspDeviceInfo deviceInfo = mReceiver.deviceInfo();
+    if (sessionActive && mExtendedMode && deviceInfo.hardwareVersion != 0)
+    {
+      const rsp_extended_capabilities_t capabilities =
+          extendedCapabilities(deviceInfo, mConfig.sampleFormat);
+      sessionActive =
+          sendAll(clientSocket, &capabilities, sizeof(capabilities),
+                  mShutdownRequested);
+      if (sessionActive)
+      {
+        loginfo("[SYS] Sending RSP extended capabilities structure");
+      }
+    }
     if (sessionActive)
     {
       loginfo("[SYS] Streaming IQ data to client");

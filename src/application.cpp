@@ -327,6 +327,7 @@ int Application::run()
       {
         loginfo("[SYS] Using the dummy receiver");
         receiver.reset(new DummyReceiver());
+        receiver->open();
       }
       else
       {

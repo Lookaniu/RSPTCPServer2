@@ -10,20 +10,48 @@ This document describes the protocol implemented by
 and the behavior of the upstream
 [rtl_tcp implementation](https://raw.githubusercontent.com/osmocom/rtl-sdr/master/src/rtl_tcp.c).
 
+> **Verification status (December 2026).** This document was checked line by
+> line against the official SDRplay repository
+> [`SDRplay/RSPTCPServer`](https://github.com/SDRplay/RSPTCPServer)
+> (server version 1.1, last commit 2025-01-21, requires SDRplay API ≥ 3.15)
+> and against osmocom `rtl_tcp.c`. That repository is itself a fork of the
+> original `rsp_tcp` by F4FHH Nicolas (GPL v3).
+>
+> Items marked **[fork]** are **not present** in the official SDRplay
+> repository (for example opcode `0x27` HDR). They describe this project's own
+> fork and could not be verified against upstream. Items marked **[note]**
+> are behaviors found in the upstream code that client authors need to know.
+
 ## 1. Transport and session lifecycle
 
-- **Transport:** TCP stream.
-- **Default address:** `127.0.0.1`.
+- **Transport:** TCP stream (IPv4).
+- **Default address:** `127.0.0.1` (use `-a 0.0.0.0` to accept remote
+  clients).
 - **Default port:** `1234`.
-- **Connections:** One client at a time.
-- **Byte order:** Multibyte control parameters are network byte order, big
-  endian.
+- **Connections:** One client at a time (`listen(…, 1)`). The listening socket
+  is polled with `select()` once per second; a second client is not served
+  until the first session has fully ended.
+- **Byte order:** Multibyte control parameters and most handshake fields are
+  network byte order (big endian). See the exceptions in section 3 and
+  section 7.
 - **Handshake:** The server sends device information immediately after a client
   connects. IQ data then starts, while control commands are received
   concurrently.
-- **Termination:** Closing the control TCP connection stops the session and
-  receiver workers. A socket send/receive error or process shutdown has the
-  same practical effect.
+- **Device lifetime:** The RSP is selected and locked once at server start.
+  Each client session calls `sdrplay_api_Init()` and ends with
+  `sdrplay_api_Uninit()`, so receiver state (frequency, gain, antenna) is
+  re-initialized from the command-line options for every new client.
+- **Termination:** The session ends when any of these occurs:
+  - a socket send or receive error,
+  - no IQ data for **3 seconds** (`WORKER_TIMEOUT_SEC`; the sample worker
+    times out and closes the session),
+  - process shutdown (Ctrl-C / SIGTERM),
+  - the RSP is removed or reports a device failure (the **whole server
+    process exits**, not only the session).
+- **[note] Orderly client close:** The command reader does not treat a
+  zero-byte `recv()` (TCP FIN) as end of session. In practice the session ends
+  when the next IQ `send()` fails. Clients should simply close the socket and
+  not rely on a prompt server-side teardown.
 - **No acknowledgements:** Except for the initial handshake, the server does
   not send command acknowledgements or status replies.
 
@@ -57,11 +85,17 @@ The server sends:
 | Field | Value |
 |---|---|
 | `magic` | `RTL0` |
-| `tuner_type` | `5` (`R820T`) for compatibility |
+| `tuner_type` | `5` (`RTLSDR_TUNER_R820T`) for compatibility |
 | `tuner_gain_count` | `28` |
 
-The gain count is derived from `GAIN_STEPS - 1`, where `GAIN_STEPS` is 29.
-Valid gain indexes are therefore `0` through `28`.
+The gain count is `GAIN_STEPS - 1`, where `GAIN_STEPS` is 29. Valid gain
+indexes are `0` through `28`.
+
+**[note] Off-by-one versus rtl_tcp.** Upstream `rtl_tcp` sends the actual
+*number* of gain entries (29 for a real R820T). Generic `rtl_tcp` clients
+therefore treat the valid range as `0 .. tuner_gain_count − 1`, i.e. `0..27`,
+and never request index 28 (the highest-gain entry). A client written
+specifically for this server should use `0..tuner_gain_count` inclusive.
 
 This handshake is intentionally modeled on upstream `rtl_tcp`.
 
@@ -74,26 +108,34 @@ structure.
 The wire structure is 45 bytes on platforms where `unsigned int` is 32 bits:
 
 ```text
-Offset  Size  Field
-0       4     magic
-4       4     version
-8       4     capabilities
-12      4     reserved
-16      4     hardware_version
-20      4     sample_format
-24      1     antenna_input_count
-25      13    third_antenna_name, zero-padded
-38      4     third_antenna_freq_limit
-42      1     tuner_count
-43      1     ifgr_min
-44      1     ifgr_max
+Offset  Size  Field                       Byte order
+0       4     magic                       ASCII
+4       4     version                     big endian
+8       4     capabilities                big endian
+12      4     reserved                    (zero)
+16      4     hardware_version            big endian
+20      4     sample_format               big endian
+24      1     antenna_input_count         —
+25      13    third_antenna_name          ASCII, NUL-terminated/zero-padded
+38      4     third_antenna_freq_limit    HOST order (see note)
+42      1     tuner_count                 —
+43      1     ifgr_min                    —
+44      1     ifgr_max                    —
 ```
 
 The C definition is
 [`rsp_extended_capabilities_t`](../src/rsp_tcp_api.h).
 
-Multibyte integer fields are transmitted in network byte order. The RSP
-handshake fields are:
+**[note] `third_antenna_freq_limit` is not byte-swapped.** In upstream
+`rsp_tcp.c` the `version`, `capabilities`, `hardware_version` and
+`sample_format` fields are passed through `htonl()`, but
+`third_antenna_freq_limit` is copied directly. On every common server platform
+(x86, x86-64, ARM/Raspberry Pi) it is therefore sent **little endian**. A
+robust client should decode it as little endian, or accept whichever byte order
+yields `30000000` or `200000000`. The field is a signed `int` in the C
+structure.
+
+The RSP handshake fields are:
 
 | Field | Meaning |
 |---|---|
@@ -101,14 +143,14 @@ handshake fields are:
 | `version` | Currently `0x00000001` |
 | `capabilities` | Bitmap of supported RSP features |
 | `reserved` | Reserved; currently zero |
-| `hardware_version` | SDRPlay hardware API version |
+| `hardware_version` | SDRplay API hardware ID (`hwVer`), see table below |
 | `sample_format` | `1` for unsigned 8-bit IQ or `2` for signed 16-bit IQ |
-| `antenna_input_count` | Number of antenna inputs |
-| `third_antenna_name` | Display name for the third antenna, if any |
-| `third_antenna_freq_limit` | Frequency limit for the third antenna |
-| `tuner_count` | Number of tuners |
-| `ifgr_min` | Minimum IF gain reduction |
-| `ifgr_max` | Maximum IF gain reduction |
+| `antenna_input_count` | Number of antenna inputs (1 or 3) |
+| `third_antenna_name` | `"Antenna Hi-Z"`, `"Antenna C"`, or empty |
+| `third_antenna_freq_limit` | Upper frequency in Hz at which the third input may be selected |
+| `tuner_count` | Number of physical tuners (2 only for RSPduo) |
+| `ifgr_min` | Minimum IF gain reduction in dB (`20` on all models) |
+| `ifgr_max` | Maximum IF gain reduction in dB (`59` on all models) |
 
 The capability bitmap values are:
 
@@ -116,15 +158,34 @@ The capability bitmap values are:
 |---:|---|---|
 | `1 << 0` | `RSP_CAPABILITY_BIAS_T` | Bias-T control |
 | `1 << 1` | `RSP_CAPABILITY_REF_OUT` | Reference-clock output |
-| `1 << 2` | `RSP_CAPABILITY_REF_IN` | Reference-clock input |
-| `1 << 3` | `RSP_CAPABILITY_BROADCAST_NOTCH` | Broadcast/notch filter |
+| `1 << 2` | `RSP_CAPABILITY_REF_IN` | Reference-clock input (informational; no command) |
+| `1 << 3` | `RSP_CAPABILITY_BROADCAST_NOTCH` | MW/FM broadcast notch |
 | `1 << 4` | `RSP_CAPABILITY_DAB_NOTCH` | DAB notch filter |
-| `1 << 5` | `RSP_CAPABILITY_AM_NOTCH` | AM notch filter |
-| `1 << 6` | `RSP_CAPABILITY_RF_NOTCH` | RF notch filter |
+| `1 << 5` | `RSP_CAPABILITY_AM_NOTCH` | AM notch on the Hi-Z input (RSPduo) |
+| `1 << 6` | `RSP_CAPABILITY_RF_NOTCH` | RF (MW/FM) notch, RSP2 naming |
 | `1 << 7` | `RSP_CAPABILITY_AGC` | AGC control |
 
+There is no capability bit for HDR mode.
+
+### 3.1 Per-model values advertised by upstream
+
+| Model | `hardware_version` | Antennas | Third input | Limit (Hz) | Tuners | Capabilities |
+|---|---:|---:|---|---:|---:|---|
+| RSP1 | 1 | 1 | — | 0 | 1 | AGC |
+| RSP1A | 255 | 1 | — | 0 | 1 | AGC, BIAS_T, DAB_NOTCH, BROADCAST_NOTCH |
+| RSP2 / RSP2pro | 2 | 3 | Antenna Hi-Z | 30 000 000 | 1 | AGC, BIAS_T, RF_NOTCH, REF_IN, REF_OUT |
+| RSPduo | 3 | 3 | Antenna Hi-Z | 30 000 000 | 2 | AGC, BIAS_T, AM_NOTCH, DAB_NOTCH, BROADCAST_NOTCH, REF_IN, REF_OUT |
+| RSPdx | 4 | 3 | Antenna C | 200 000 000 | 1 | AGC, BIAS_T, DAB_NOTCH, BROADCAST_NOTCH, REF_IN |
+| RSP1B | 6 | 1 | — | 0 | 1 | AGC, BIAS_T, DAB_NOTCH, BROADCAST_NOTCH |
+| RSPdx-R2 | 7 | 3 | Antenna C | 200 000 000 | 1 | AGC, BIAS_T, DAB_NOTCH, BROADCAST_NOTCH, REF_IN |
+
+`hardware_version` values are the SDRplay API `SDRPLAY_*_ID` constants; check
+them against the `sdrplay_api.h` installed on the build host. The nRSP-ST is
+not a local USB device and is not handled by this server.
+
 The server disables extended mode automatically if the detected model is
-unknown.
+unknown. In that case **no `RSP0` structure is sent**, even when `-E` was
+given, so clients must not block waiting for it (see section 9).
 
 ## 4. Command format
 
@@ -150,81 +211,130 @@ unaligned C structures; it should encode the opcode and 32-bit parameter
 explicitly.
 
 The command reader waits for exactly five bytes per command. It does not send
-a command response.
+a command response. Unknown opcodes are ignored.
+
+**[note] Commands block.** Frequency, sample-rate and gain commands wait up to
+500 ms for the SDRplay API's "changed" callback before the next command is
+read. Commands are processed strictly in order; a client that sends a burst
+of commands should expect them to take effect over several hundred
+milliseconds.
 
 ## 5. RTL-compatible commands
 
 These commands have the upstream `rtl_tcp` meanings, with RSP-specific mapping
-where noted.
+where noted. Opcodes `0x01`–`0x0E` match upstream `rtl_tcp` exactly.
 
-| Opcode | Name | Parameter |
-|---:|---|---|
-| `0x01` | Set frequency | Frequency in Hz |
-| `0x02` | Set sample rate | Sample rate in Hz |
-| `0x03` | Set gain mode | `0` = automatic, `1` = manual |
-| `0x04` | Set gain | Gain in tenths of a dB |
-| `0x05` | Set frequency correction | PPM signed integer |
-| `0x06` | Set IF stage gain | 16-bit stage plus 16-bit signed gain |
-| `0x07` | Set test mode | Ignored |
-| `0x08` | Set AGC mode | Ignored |
-| `0x09` | Set direct sampling | Ignored |
-| `0x0A` | Set offset tuning | Ignored |
-| `0x0B` | Set RTL crystal frequency | Ignored |
-| `0x0C` | Set tuner crystal frequency | Ignored |
-| `0x0D` | Set tuner gain by index | Index `0..28` |
-| `0x0E` | Set Bias-T | `0` = disabled, `1` = enabled |
+| Opcode | Name | Parameter | RSP behavior |
+|---:|---|---|---|
+| `0x01` | Set frequency | Frequency in Hz | Applied |
+| `0x02` | Set sample rate | Sample rate in Hz | Applied |
+| `0x03` | Set gain mode | `0` = automatic, `1` = manual | Applied (see AGC note) |
+| `0x04` | Set gain | Gain in tenths of a dB | Mapped to gain index |
+| `0x05` | Set frequency correction | PPM, signed integer | Applied |
+| `0x06` | Set IF stage gain | 16-bit stage plus 16-bit signed gain | Ignored (logged) |
+| `0x07` | Set test mode | — | Ignored |
+| `0x08` | Set AGC mode (RTL2832 digital AGC) | — | Ignored |
+| `0x09` | Set direct sampling | — | Ignored |
+| `0x0A` | Set offset tuning | — | Ignored |
+| `0x0B` | Set RTL crystal frequency | — | Ignored |
+| `0x0C` | Set tuner crystal frequency | — | Ignored |
+| `0x0D` | Set tuner gain by index | Index `0..28` | Applied |
+| `0x0E` | Set Bias-T | `0` = disabled, `1` = enabled | Applied where supported |
+
+The upstream README states that RTL AGC (`0x08`) maps to LNA state; the code
+does not do this. `0x08` is ignored.
 
 ### Set frequency (`0x01`)
 
 The parameter is a center frequency in Hz.
 
-The server updates the RSP RF frequency and also recalculates the active gain
-band. Supported bands are approximately:
+The server updates the RSP RF frequency, re-applies the AGC settings, and
+recalculates the active gain band. If the band changes, the last gain index is
+re-applied using the new band's gain table. Bands are:
 
 | Frequency | Band |
 |---|---|
-| Below 60 MHz | AM; AM Hi-Z while Hi-Z is selected |
+| Below 60 MHz | AM; AM Hi-Z while antenna input `2` is selected |
 | 60 MHz to below 120 MHz | VHF |
 | 120 MHz to below 250 MHz | Band 3 |
 | 250 MHz to below 420 MHz | Band X |
 | 420 MHz to below 1 GHz | Band 4/5 |
 | 1 GHz through 2 GHz | L band |
 
+Frequencies above 2 GHz fall into an "unknown" band; gain-table lookups then
+fail and gain changes are skipped.
+
 ### Set sample rate (`0x02`)
 
-The parameter is the requested output sample rate. The server supports an
-output range of:
+The parameter is the requested output sample rate. The accepted range is:
 
 ```text
-2,000,000 / 64 Hz through 10,000,000 Hz
+31,250 Hz (2,000,000 / 64) through 10,000,000 Hz
 ```
 
-The server uses RSP decimation for rates below 2 MHz. For rates of 2 MHz or
-more, it chooses an appropriate RSP device sample rate and IF bandwidth.
+Out-of-range requests are silently ignored.
+
+For rates below 2 MHz the server picks the smallest power-of-two decimation
+factor `D` (2…64) such that `rate × D ≥ 2 MHz`, runs the ADC at `rate × D`,
+and enables wide-band decimation. The IF bandwidth is chosen as follows:
+
+| Requested rate | Decimation | IF bandwidth |
+|---|---|---|
+| 1.536 – < 2 MHz | yes | 1.536 MHz |
+| 600 kHz – < 1.536 MHz | yes | 600 kHz |
+| 300 – < 600 kHz | yes | 300 kHz |
+| < 300 kHz | yes | 200 kHz |
+| 2 – < 5 MHz | no | 1.536 MHz |
+| 5 – < 6 MHz | no | 5 MHz |
+| 6 – < 7 MHz | no | 6 MHz |
+| 7 – < 8 MHz | no | 7 MHz |
+| 8 – 10 MHz | no | 8 MHz |
+
+Note that 2–5 MHz rates use only a 1.536 MHz IF filter, so the outer part of
+the spectrum is attenuated. The IF mode is always Zero-IF.
+
+The ADC resolution depends on the ADC sample rate (14-bit up to 6.048 MSPS,
+then 12, 10 and 8 bits). In 8-bit output mode this is irrelevant; in 16-bit
+mode, rates up to ~6 MHz give the best dynamic range.
 
 The server does not provide a command reply if a requested sample rate is
 invalid or unsupported.
 
 ### Set gain mode (`0x03`)
 
-- `0` enables RSP automatic gain control.
-- `1` disables RSP AGC and uses the current manual gain.
+- `0` enables RSP AGC (100 Hz loop) with the current set point.
+- `1` disables AGC and re-applies the last gain index.
+
+**[note] AGC state interaction.** The server keeps a separate AGC flag that is
+controlled only by extended command `0x22` and defaults to **enabled**. Many
+operations (set frequency, set sample rate, set gain by index, and therefore
+`0x03 = 1` itself) re-apply that flag. As implemented upstream, a client that
+uses only RTL commands cannot keep AGC disabled: manual gain set with
+`0x04`/`0x0D` will be overridden by AGC. Use `-E` and send `0x22 0` to get
+stable manual gain.
 
 ### Set gain (`0x04`)
 
-The parameter follows the RTL gain convention: gain in tenths of a dB,
-although this server converts it to one of 29 RSP gain-table indexes.
+The parameter follows the RTL convention, gain in tenths of a dB (R820T range
+0–49.6 dB). The server converts it to one of the 29 RSP gain-table indexes:
 
-The implementation quantizes the value and clamps it to its gain-index range.
+```c
+p = (9 + gain_tenths_dB) / 5;      // integer division
+p = clamp(p, 0, 100);
+index = (int)((28 / 100.0f) * p);  // 0..28
+```
+
+So 0 dB → index 0 and ≥ 49.6 dB → index 28. The parameter is treated as
+unsigned, so negative values are clamped to the maximum.
 
 This differs from native RSP gain reduction: the server first maps the
 RTL-style gain request to a gain index, then chooses the IF gain reduction and
-LNA state for the active band.
+LNA state for the active band and model.
 
 ### Set frequency correction (`0x05`)
 
-The parameter is decoded as a signed PPM value and sent to the RSP API as the
-device PPM correction.
+The parameter is decoded as a signed PPM value (whole numbers only) and sent
+to the RSP API as the device PPM correction.
 
 ### Set IF stage gain (`0x06`)
 
@@ -235,68 +345,83 @@ stage = parameter >> 16
 gain  = (int16_t)(parameter & 0xffff)
 ```
 
-RSP TCP Server currently recognizes the command but ignores it.
+RSP TCP Server decodes and logs this command but does not apply it.
 
 ### Set gain by index (`0x0D`)
 
 The parameter selects an RSP compatibility gain-table index:
 
 ```text
-0      minimum/highest-available gain index
-28     maximum table index
+0      lowest gain   (highest LNA state, IF gain reduction 59 dB)
+28     highest gain  (LNA state 0, IF gain reduction 20 dB)
 ```
 
-The actual IF gain reduction and LNA state depend on the detected RSP model
-and current frequency band.
+Indexes above 28 are ignored (not clamped). The actual IF gain reduction and
+LNA state depend on the detected RSP model and current frequency band. Each
+session starts at index 0 (minimum gain).
 
 ### Set Bias-T (`0x0E`)
 
-`0` disables and `1` enables Bias-T where supported.
+`0` disables and `1` enables Bias-T on RSP1A, RSP1B, RSP2, RSPduo, RSPdx and
+RSPdx-R2. On RSP1 the command is ignored. This opcode is accepted in both RTL
+and extended mode.
 
 ## 6. RSP extended commands
 
-RSP commands use opcode `0x1F` and above. The complete 0x1F-based command set
-is:
+RSP commands use opcode `0x1F` and above:
 
-| Opcode | Decimal | Name | Parameter |
-|---:|---:|---|---|
-| `0x1F` | 31 | Set antenna | Antenna enum |
-| `0x20` | 32 | Set LNA state | LNA state |
-| `0x21` | 33 | Set IF gain reduction | Gain reduction in dB |
-| `0x22` | 34 | Set AGC | `0` or `1` |
-| `0x23` | 35 | Set AGC set point | Signed dBfs value |
-| `0x24` | 36 | Set notch mask | Notch bitmap |
-| `0x25` | 37 | Set Bias-T | `0` or `1` |
-| `0x26` | 38 | Set reference-clock output | `0` or `1` |
-| `0x27` | 39 | Set HDR mode | `0` or `1` |
+| Opcode | Decimal | Name | Parameter | Upstream |
+|---:|---:|---|---|---|
+| `0x1F` | 31 | Set antenna | Antenna enum | yes |
+| `0x20` | 32 | Set LNA state | LNA state | yes |
+| `0x21` | 33 | Set IF gain reduction | Gain reduction in dB | yes |
+| `0x22` | 34 | Set AGC | `0` or `1` | yes |
+| `0x23` | 35 | Set AGC set point | Signed dBFS value | yes |
+| `0x24` | 36 | Set notch mask | Notch bitmap | yes |
+| `0x25` | 37 | Set Bias-T | `0` or `1` | yes |
+| `0x26` | 38 | Set reference-clock output | `0` or `1` | yes |
+| `0x27` | 39 | Set HDR mode | `0` or `1` | **[fork]** not in upstream |
 
 Extended commands are processed only when:
 
 1. extended mode is enabled with `-E`, and
 2. the hardware model is recognized.
 
-Unknown or unsupported extended commands have no effect.
+Otherwise they are ignored. None of the extended commands validate their
+parameter; out-of-range values are passed to the SDRplay API, which may reject
+them silently.
 
 ### Set antenna (`0x1F`)
 
-| Parameter | Name |
-|---:|---|
-| `0` | Input A |
-| `1` | Input B |
-| `2` | Hi-Z |
+| Parameter | RSP2 / RSP2pro | RSPduo | RSPdx / RSPdx-R2 |
+|---:|---|---|---|
+| `0` | Antenna A | Tuner 1 (A), 50 Ω port | Antenna A |
+| `1` | Antenna B | Tuner 2 (B), 50 Ω port | Antenna B |
+| `2` | Hi-Z (only if frequency < 30 MHz) | Tuner 1 Hi-Z (only if frequency < 30 MHz) | Antenna C BNC (only if frequency < 200 MHz) |
 
-Availability depends on the RSP model. The RSPduo can switch active tuners
-when changing antenna/tuner selection.
+The command is ignored on single-input models (RSP1, RSP1A, RSP1B). If the
+frequency condition for input `2` is not met, the antenna is not changed.
+
+On the RSPduo, selecting `0`/`1` swaps the active tuner
+(`sdrplay_api_SwapRspDuoActiveTuner`). The server always runs the RSPduo in
+**single-tuner mode**: only one tuner streams at a time, and dual-tuner
+streaming is not supported even though `tuner_count` reports 2.
+
+**[note]** Because the band logic keys on input `2`, selecting Antenna C on an
+RSPdx/RSPdx-R2 below 60 MHz switches the gain table to the "AM Hi-Z" table.
 
 ### Set LNA state (`0x20`)
 
-The parameter selects an RSP LNA state. Valid states are model and band
-specific.
+The parameter selects an RSP LNA state directly. Valid states are model and
+band specific (for example 0–6 in the RSP1A AM band and 0–9 in its VHF band;
+see the SDRplay API specification for other models). The server does not
+validate the value.
 
 ### Set IF gain reduction (`0x21`)
 
-The parameter is an unsigned integer containing the IF gain reduction in dB.
-The server updates it only while extended AGC is disabled.
+The parameter is the IF gain reduction in dB, normally `ifgr_min..ifgr_max`
+(20–59). The server applies it only while extended AGC is disabled; while AGC
+is enabled the command is dropped (not queued).
 
 ### Set AGC (`0x22`)
 
@@ -305,10 +430,14 @@ The server updates it only while extended AGC is disabled.
 | `0` | Disable AGC |
 | `1` | Enable AGC |
 
+This is the persistent AGC flag referred to in section 5. Default: enabled.
+Fixed AGC timing: attack 500 ms, decay 500 ms, decay delay 200 ms, decay
+threshold 5 dB.
+
 ### Set AGC set point (`0x23`)
 
-The parameter is decoded as a signed dBfs set point. The server defaults to
-`-30 dBfs`.
+The parameter is decoded as a signed dBFS set point (two's complement). The
+server defaults to `-30 dBFS`.
 
 ### Set notch mask (`0x24`)
 
@@ -316,35 +445,65 @@ The parameter is a bitmap:
 
 | Bit | Constant | Meaning |
 |---:|---|---|
-| `1 << 0` | `RSP_TCP_NOTCH_AM` | AM notch |
-| `1 << 1` | `RSP_TCP_NOTCH_BROADCAST` | Broadcast notch |
+| `1 << 0` | `RSP_TCP_NOTCH_AM` | AM notch on Hi-Z input |
+| `1 << 1` | `RSP_TCP_NOTCH_BROADCAST` | MW/FM broadcast notch |
 | `1 << 2` | `RSP_TCP_NOTCH_DAB` | DAB notch |
-| `1 << 3` | `RSP_TCP_NOTCH_RF` | RF notch |
+| `1 << 3` | `RSP_TCP_NOTCH_RF` | RF notch (RSP2 only) |
 
-Model support varies. Unsupported notches are silently ignored unless verbose
-mode is enabled.
+The bits are applied per model as follows:
+
+| Model | Bits used |
+|---|---|
+| RSP1 | none |
+| RSP1A, RSP1B | `BROADCAST`, `DAB` |
+| RSP2 / RSP2pro | `RF` only |
+| RSPduo | `BROADCAST`, `DAB`, `AM` |
+| RSPdx, RSPdx-R2 | `BROADCAST`, `DAB` |
+
+Note the naming difference: on the RSP2 the MW/FM notch is set by the `RF`
+bit, on other models by the `BROADCAST` bit. A client should set both bits
+when it wants "the broadcast notch" regardless of model. Each call replaces
+the whole mask. Unsupported bits are silently ignored.
+
+### Set Bias-T (`0x25`)
+
+Same effect as `0x0E`, but only processed in extended mode.
 
 ### Set reference-clock output (`0x26`)
 
-`0` disables and `1` enables the external reference-clock output on models
-that support it.
+`0` disables and `1` enables the 24 MHz external reference-clock output. It
+is implemented only for RSP2/RSP2pro and RSPduo (the models with a REF OUT
+connector). RSPdx and RSPdx-R2 have a reference **input** only, which is
+auto-detected by the hardware at power-up and needs no command.
 
-### Set HDR mode (`0x27`)
+### Set HDR mode (`0x27`) **[fork]**
 
-`0` disables HDR and `1` enables HDR. Model support is limited; the
-implementation is primarily wired for RSPdx/RSPdx-R2.
+`0` disables HDR and `1` enables HDR. This opcode does not exist in the
+official SDRplay `RSPTCPServer`; it is specific to this project's fork and
+was not verified against source.
+
+Hardware context: HDR mode exists only on RSPdx and RSPdx-R2 and only
+operates below 2 MHz (bands such as 0–500 kHz, 0–1750 kHz, 2200 m, 630 m,
+160 m, LW, MW and NDB). If the fork implements it, the document should state
+the behavior above 2 MHz, whether the IF bandwidth or sample rate is forced,
+and whether a capability bit advertises it (none is defined today).
 
 ## 7. IQ sample stream
 
-The server sends only IQ sample bytes after the handshake. There is no per-frame
-header or timestamp in the TCP stream.
+The server sends only IQ sample bytes after the handshake. There is no
+per-frame header or timestamp in the TCP stream.
 
-The sample format is selected at startup with `-b`:
+The sample format is selected at startup with `-b` (default `8`; any value
+other than 8 or 16 prints usage and exits):
 
 | `-b` | Format value | IQ layout |
 |---:|---:|---|
 | `8` | `1` | 2 bytes per sample pair: I unsigned byte, Q unsigned byte |
 | `16` | `2` | 4 bytes per sample pair: I signed 16-bit, Q signed 16-bit |
+
+The format can be selected in RTL mode too, but a plain `rtl_tcp` client
+always expects 8-bit data; only extended-mode clients learn the format from
+the `RSP0` structure.
 
 ### 8-bit unsigned format
 
@@ -354,13 +513,15 @@ Each pair is written as:
 I8, Q8, I8, Q8, ...
 ```
 
-The server converts each signed input sample with:
+The server converts each signed 16-bit API sample with:
 
 ```c
-((sample << 2) >> 8) + 128
+(unsigned char)(((sample << 2) >> 8) + 128)
 ```
 
-Each converted value is stored in an unsigned byte.
+This is equivalent to `(sample >> 6) + 128`, i.e. it assumes a 14-bit
+(±8192) input range. There is no rounding, dithering or saturation; values
+outside ±8192 wrap.
 
 ### 16-bit signed format
 
@@ -370,25 +531,64 @@ Each pair is written as:
 I16, Q16, I16, Q16, ...
 ```
 
-The server copies the SDRPlay 16-bit I and Q values directly. The two-sample
-pair occupies 4 bytes.
+The server copies the SDRplay 16-bit I and Q values directly.
+
+**[note] 16-bit samples are host byte order.** Unlike every other multibyte
+field on the wire, samples are not converted with `htons()`. On x86,
+x86-64 and ARM/Raspberry Pi servers they are **little endian** (`<h` in
+Python `struct`, `np.int16` / `'<i2'` in NumPy).
 
 No explicit inter-pair alignment byte or packet marker is inserted. Clients
-must use the negotiated sample format and know that stream data continues
-until the connection closes.
+must use the negotiated sample format, keep a byte count modulo 2 (8-bit) or
+4 (16-bit) across reads, and know that stream data continues until the
+connection closes.
 
 ## 8. Implementation details relevant to clients
 
-- The server produces callbacks for RSP RX channels A and B.
-- Frames are accumulated in a queue before transmission.
-- The default queue limit is 500 linked-list buffers; use `-n` to change it.
-- When the queue is full, the oldest queued frame is removed.
+- The server registers SDRplay stream callbacks for RX channels A and B. Both
+  write into the same queue; because the RSPduo is always in single-tuner
+  mode, only one channel delivers data at a time.
+- Frames (one per API callback) are accumulated in a linked-list queue before
+  transmission.
+- The default queue limit is 500 buffers; use `-n` to change it (`-n 0`
+  disables the limit).
+- When the queue grows past the limit (exactly: when the count of queued
+  frames after the head equals `n + 2`), the oldest frame is dropped. Dropped
+  frames create a silent discontinuity in the IQ stream.
 - The sender may split any queued frame across multiple TCP writes.
 - A disconnected client or send failure ends the receiver session.
+- If no samples arrive for 3 seconds, the session is closed.
 - The server starts the TCP sample worker before initializing the RSP
-  receiver to avoid losing callback wakeups.
+  receiver to avoid losing callback wakeups, and starts the command worker
+  only after the receiver is running. Commands sent before that are buffered
+  by TCP and processed once the command worker starts.
 - The command and sample workers are joined before the server accepts another
   client.
+
+### 8.1 Command-line options (upstream)
+
+| Option | Meaning | Default |
+|---|---|---|
+| `-a` | Listen address | `127.0.0.1` |
+| `-p` | Listen port | `1234` |
+| `-d` | RSP device number (1-based) | `1` |
+| `-P` | Antenna input `0`/`1`/`2` | `0` |
+| `-T` | Enable Bias-T | off |
+| `-R` | Enable reference-clock output | off |
+| `-A` / `-B` / `-D` / `-F` | Enable AM / Broadcast / DAB / RF notch | off |
+| `-f` | Initial frequency (accepts k/M/G suffixes) | 100 MHz |
+| `-s` | Initial sample rate (accepts suffixes) | 2 000 000 Hz |
+| `-b` | Output bit depth `8` or `16` | `8` |
+| `-n` | Max queued buffers | `500` |
+| `-E` | Enable RSP extended mode | off |
+| `-v` | Verbose output | off |
+
+The upstream help text and README say the default sample rate is 2 048 000 Hz,
+but the code uses 2 000 000 Hz. The README also lists a `-N` option that no
+longer exists (replaced by `-A/-B/-D/-F`).
+
+Initial session state: gain index 0 (minimum gain), AGC enabled at −30 dBFS,
+Zero-IF, frequency and sample rate from `-f`/`-s`.
 
 ## 9. Client implementation sketch
 
@@ -396,32 +596,78 @@ A client should:
 
 1. Open the TCP connection.
 2. Read 12 bytes and validate `"RTL0"`.
-3. If `-E` was requested, read 45 bytes and validate `"RSP0"` before sending
-   commands.
+3. If the client wants extended mode, read the next 4 bytes and check for
+   `"RSP0"`. If they match, read the remaining 41 bytes. If not, the server
+   is in RTL mode (or the model was unknown) and those 4 bytes are the start
+   of the IQ stream and must be kept. Do not block waiting for `RSP0` just
+   because you started the server with `-E`.
 4. Send 5-byte commands with an opcode and a big-endian parameter.
 5. Read IQ data continuously based on the negotiated sample format.
-6. Keep command writes and IQ reads independent.
+6. Keep command writes and IQ reads independent (separate threads or
+   non-blocking I/O); a client that stops reading will cause queue overflow
+   and dropped frames on the server.
+
+Handshake parsing example:
+
+```python
+import socket, struct
+
+def recv_exact(sock, n: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise ConnectionError("server closed connection")
+        buf += chunk
+    return bytes(buf)
+
+sock = socket.create_connection(("127.0.0.1", 1234))
+
+magic, tuner_type, gain_count = struct.unpack(">4sII", recv_exact(sock, 12))
+assert magic == b"RTL0"
+
+caps = None
+pending = recv_exact(sock, 4)
+if pending == b"RSP0":
+    rest = recv_exact(sock, 41)
+    (version, capabilities, _reserved, hw_ver, sample_format,
+     n_ant, ant3_name) = struct.unpack(">IIIIIB13s", rest[:34])
+    ant3_limit = struct.unpack("<i", rest[34:38])[0]     # host order, see 3
+    tuner_count, ifgr_min, ifgr_max = struct.unpack("BBB", rest[38:41])
+    caps = dict(version=version, capabilities=capabilities, hw_ver=hw_ver,
+                sample_format=sample_format, antennas=n_ant,
+                third_antenna=ant3_name.split(b"\0")[0].decode(),
+                third_antenna_limit=ant3_limit, tuners=tuner_count,
+                ifgr=(ifgr_min, ifgr_max))
+    pending = b""
+# else: `pending` already holds the first 4 IQ bytes
+```
 
 Example command encoding:
 
 ```python
-import struct
-
 def send_command(sock, opcode: int, parameter: int) -> None:
     sock.sendall(struct.pack(">BI", opcode, parameter & 0xffffffff))
 
-# Set frequency to 100 MHz
-send_command(sock, 0x01, 100_000_000)
-
-# Set RSP antenna to input B
-send_command(sock, 0x1f, 1)
+send_command(sock, 0x01, 100_000_000)   # set frequency to 100 MHz
+send_command(sock, 0x1f, 1)             # RSP antenna input B
+send_command(sock, 0x22, 0)             # extended: disable AGC
+send_command(sock, 0x0d, 20)            # gain index 20
 ```
 
 For signed PPM or AGC set-point commands, encode the signed value in the
 32-bit field as two's complement:
 
 ```python
-struct.pack(">Bi", 0x05, ppm)  # signed PPM
+struct.pack(">Bi", 0x05, ppm)       # signed PPM
+struct.pack(">Bi", 0x23, -25)       # AGC set point -25 dBFS
+```
+
+Decoding 16-bit IQ (little endian, see section 7):
+
+```python
+import numpy as np
+iq = np.frombuffer(data, dtype="<i2").astype(np.float32).view(np.complex64)
 ```
 
 ## 10. Future enhancement proposals
@@ -591,3 +837,60 @@ acknowledgement unless the client explicitly enables acknowledgement mode.
   IQ data.
 - ACK mode would be available only to RSP extended-capability clients.
 - Unknown frame types should be ignored by clients for forward compatibility.
+
+### 10.8 Review notes on this proposal
+
+These points are not part of the proposal above; they are issues worth
+resolving before implementing it.
+
+- **Mode switch boundary.** IQ bytes already queued when `0x28 1` arrives are
+  raw, and everything afterwards is framed. The proposal should define the
+  switch point, for example: "the server finishes the raw frame in progress,
+  then every subsequent byte belongs to a framed record", and the client must
+  parse the remaining raw bytes until it sees a valid frame header. A simpler
+  alternative is to require `0x28` to be the first command after the
+  handshake, before any IQ is sent, which needs a server change (IQ currently
+  starts immediately).
+- **Command size change.** After `0x28 1` the server must parse 9-byte
+  commands. It should be stated explicitly that `0x28` itself is always sent
+  in the 5-byte format and that every later command, including legacy
+  `0x01`–`0x0E`, uses the 9-byte format.
+- **Drop detection.** Since the server drops the oldest queued frame on
+  overflow (section 8), IQ frames could carry a 32-bit sequence number or a
+  sample counter (the SDRplay callback already provides `firstSampleNum`).
+  This lets clients detect gaps.
+- **Byte order.** The framed IQ payload should state its byte order; the
+  current raw 16-bit stream is host order (section 7).
+- **HDR capability.** If `0x27` is kept, a capability bit
+  (for example `RSP_CAPABILITY_HDR (1 << 9)`) would let clients discover it.
+  Bit 8 is already proposed for `RSP_CAPABILITY_COMMAND_ACK`.
+- **Version.** A new `RSP0` structure `version` value (for example `2`) would
+  let clients distinguish servers that implement any of these extensions.
+
+## 11. Verification summary
+
+Discrepancies between the previous revision of this document and the
+official SDRplay `RSPTCPServer` (v1.1, commit `61b8c91`, 2025-01-21):
+
+| # | Topic | Previous text | Verified behavior |
+|---:|---|---|---|
+| 1 | `third_antenna_freq_limit` byte order | Network order | Sent in host order (little endian on x86/ARM) |
+| 2 | 16-bit IQ byte order | Not stated | Host order (little endian), no `htons()` |
+| 3 | `tuner_gain_count` | Presented as rtl_tcp-compatible | Sends 28 where rtl_tcp sends the entry count (29); generic clients never reach index 28 |
+| 4 | Gain index 0 | "minimum/highest-available gain index" | Index 0 = lowest gain, index 28 = highest gain |
+| 5 | `0x0D` out of range | Implied clamp | Indexes > 28 are ignored, not clamped |
+| 6 | `0x03` manual gain | Disables AGC | Separate AGC flag (default on, set only by `0x22`) re-enables AGC on later gain/frequency/sample-rate changes |
+| 7 | `0x27` HDR | Listed as part of the command set | Not present upstream; fork-specific |
+| 8 | Antenna `2` | "Hi-Z" | Hi-Z on RSP2/RSPduo; Antenna C (BNC) on RSPdx/RSPdx-R2; only applied below 30 MHz / 200 MHz |
+| 9 | Notch bits | Generic | Model-specific mapping; RSP2 uses the `RF` bit for its MW/FM notch |
+| 10 | Reference output | "models that support it" | RSP2/RSP2pro and RSPduo only |
+| 11 | RSPduo | "can switch active tuners" | Always single-tuner mode; dual-tuner streaming unsupported |
+| 12 | Session end | Socket error or close | Also ends after 3 s without samples; device removal/failure exits the whole process |
+| 13 | `RSP0` with `-E` | Client reads 45 bytes | Not sent if model unknown; client must probe the magic |
+
+Confirmed correct: transport, default address and port, single client,
+`RTL0` structure and values, 45-byte `RSP0` layout and capability bits,
+5-byte command format, opcodes `0x01`–`0x0E` and `0x1F`–`0x26`, band
+boundaries, sample-rate range and decimation, 8-bit conversion formula,
+default AGC set point −30 dBFS, queue default 500 with `-n`, worker start
+order.

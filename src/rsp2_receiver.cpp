@@ -65,6 +65,9 @@ public:
         RSP_CAPABILITY_AGC | RSP_CAPABILITY_BIAS_T |
         RSP_CAPABILITY_RF_NOTCH | RSP_CAPABILITY_REF_OUT;
     mInfo.tunerCount = 1;
+    mInfo.antennaInputCount = 3;
+    mInfo.thirdAntennaName = "Antenna Hi-Z";
+    mInfo.thirdAntennaFreqLimitHz = 30000000;
   }
 
   ~Impl()

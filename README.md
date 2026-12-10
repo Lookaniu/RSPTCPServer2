@@ -4,9 +4,6 @@ RSP TCP Server 2 streams I/Q samples from SDRplay RSP receivers over TCP. It
 implements the `rtl_tcp` command and handshake conventions, with optional
 RSP-specific capabilities and controls.
 
-The project is a fork of `rsp_tcp` by F4FHH Nicolas and is maintained by
-Lookaniu.
-
 ## Features
 
 - Stream 8-bit unsigned or 16-bit signed I/Q samples.

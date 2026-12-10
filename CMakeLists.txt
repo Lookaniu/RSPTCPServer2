@@ -29,6 +29,22 @@ include_directories(${CMAKE_CURRENT_SOURCE_DIR}/src)
 add_executable(rsptcpsrv2 ${SOURCE_FILES} )
 target_link_libraries(rsptcpsrv2 ${LIBSDRPLAY_LIBRARIES} Threads::Threads spdlog::spdlog)
 add_executable(rsptcp_test_client client/rsptcp_test_client.cpp)
+find_package(Curses REQUIRED)
+find_path(PORTAUDIO_INCLUDE_DIR portaudio.h)
+find_library(PORTAUDIO_LIBRARY NAMES portaudio)
+if (NOT PORTAUDIO_INCLUDE_DIR OR NOT PORTAUDIO_LIBRARY)
+    message(FATAL_ERROR "PortAudio development files not found...")
+endif ()
+add_executable(rsptcp_tui_tuner client/rsptcp_tui_tuner.cpp)
+target_include_directories(rsptcp_tui_tuner PRIVATE
+    ${CURSES_INCLUDE_DIRS}
+    ${CURSES_INCLUDE_DIR}
+    ${PORTAUDIO_INCLUDE_DIR})
+target_compile_features(rsptcp_tui_tuner PRIVATE cxx_std_17)
+target_link_libraries(rsptcp_tui_tuner PRIVATE
+    ${CURSES_LIBRARIES}
+    ${PORTAUDIO_LIBRARY}
+    Threads::Threads)
 install(TARGETS rsptcpsrv2 DESTINATION bin)
 
 include(CTest)
